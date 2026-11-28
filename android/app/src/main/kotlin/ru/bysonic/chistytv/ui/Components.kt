@@ -1,7 +1,6 @@
 package ru.bysonic.chistytv.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -9,6 +8,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,190 +28,159 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Lightbulb
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate as rotateDraw
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.bysonic.chistytv.core.Line
 import ru.bysonic.chistytv.core.Tone
 import ru.bysonic.chistytv.ui.theme.C
+import ru.bysonic.chistytv.ui.theme.LocalPalette
 
-/** Фон всех экранов: тёмный с мягким свечением фирменных цветов по углам */
+/** Радиусы: 10 — кнопки и поля, 14 — панели */
+val ControlShape = RoundedCornerShape(10.dp)
+val PanelShape = RoundedCornerShape(14.dp)
+
 @Composable
-fun GlowBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-  Box(
-    modifier
-      .fillMaxSize()
-      .background(C.Bg)
-      .drawBehind {
-        drawCircle(
-          Brush.radialGradient(listOf(C.Violet.copy(alpha = 0.28f), Color.Transparent), center = Offset(size.width * 0.1f, size.height * 0.04f), radius = size.width * 0.9f),
-          radius = size.width * 0.9f, center = Offset(size.width * 0.1f, size.height * 0.04f),
-        )
-        drawCircle(
-          Brush.radialGradient(listOf(C.Teal.copy(alpha = 0.16f), Color.Transparent), center = Offset(size.width * 0.95f, size.height * 0.98f), radius = size.width * 0.85f),
-          radius = size.width * 0.85f, center = Offset(size.width * 0.95f, size.height * 0.98f),
-        )
-      },
-    content = content,
-  )
+fun AppBackground(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+  Box(modifier.fillMaxSize().background(C.Bg), content = content)
 }
 
+/** Главное действие экрана: залито акцентом. Во время работы — спиннер и прежняя подпись */
 @Composable
-fun GradientButton(
+fun PrimaryButton(
   text: String,
   onClick: () -> Unit,
   modifier: Modifier = Modifier,
   icon: ImageVector? = null,
   enabled: Boolean = true,
   loading: Boolean = false,
-  brush: Brush = C.Brand,
 ) {
-  val shape = RoundedCornerShape(18.dp)
-  Box(
-    modifier
-      .heightIn(min = 56.dp)
-      .shadow(if (enabled) 18.dp else 0.dp, shape, ambientColor = C.Violet, spotColor = C.Violet)
-      .clip(shape)
-      .background(if (enabled) brush else Brush.linearGradient(listOf(C.SurfaceHigh, C.SurfaceHigh)))
-      .clickable(enabled = enabled && !loading, onClick = onClick)
-      .padding(horizontal = 22.dp),
-    contentAlignment = Alignment.Center,
+  Button(
+    onClick = onClick,
+    modifier = modifier.heightIn(min = 52.dp),
+    enabled = enabled && !loading,
+    shape = ControlShape,
+    colors = ButtonDefaults.buttonColors(
+      containerColor = C.Accent,
+      contentColor = C.OnAccent,
+      // Во время работы кнопка остаётся своего цвета, недоступная — читаемая, без прозрачности
+      disabledContainerColor = if (loading) C.Accent else C.Sunken,
+      disabledContentColor = if (loading) C.OnAccent else C.TextMuted,
+    ),
+    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
   ) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-      if (loading) {
-        CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.5.dp)
-        Spacer(Modifier.width(12.dp))
-      } else if (icon != null) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(10.dp))
-      }
-      Text(text, color = if (enabled) Color.White else C.TextMuted, style = MaterialTheme.typography.labelLarge, fontSize = 16.sp)
+    if (loading) {
+      CircularProgressIndicator(Modifier.size(18.dp), color = C.OnAccent, strokeWidth = 2.dp)
+      Spacer(Modifier.width(10.dp))
+    } else if (icon != null) {
+      Icon(icon, null, modifier = Modifier.size(20.dp))
+      Spacer(Modifier.width(10.dp))
     }
+    Text(text, style = MaterialTheme.typography.labelLarge)
   }
 }
 
+/** Второстепенное действие: рамка и текст. color — для предупреждающих действий */
 @Composable
-fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null, color: Color = C.Text, enabled: Boolean = true) {
-  val shape = RoundedCornerShape(16.dp)
-  Row(
-    modifier
-      .heightIn(min = 50.dp)
-      .clip(shape)
-      .border(1.dp, if (color == C.Text) C.StrokeStrong else color.copy(alpha = 0.5f), shape)
-      .clickable(enabled = enabled, onClick = onClick)
-      .padding(horizontal = 18.dp)
-      .alpha(if (enabled) 1f else 0.4f),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.Center,
+fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null, color: Color = C.Text, enabled: Boolean = true) {
+  OutlinedButton(
+    onClick = onClick,
+    modifier = modifier.heightIn(min = 52.dp),
+    enabled = enabled,
+    shape = ControlShape,
+    border = BorderStroke(1.dp, if (enabled) (if (color == C.Text) C.Field else color) else C.Line),
+    colors = ButtonDefaults.outlinedButtonColors(contentColor = color, disabledContentColor = C.TextMuted),
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
   ) {
     if (icon != null) {
-      Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
+      Icon(icon, null, modifier = Modifier.size(20.dp))
       Spacer(Modifier.width(8.dp))
     }
-    Text(text, color = color, style = MaterialTheme.typography.labelLarge)
+    Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
   }
 }
 
+/** Плоская панель: фон чуть светлее страницы и тонкая рамка. border — цвет рамки для выделенного состояния */
 @Composable
-fun GlassCard(
+fun Panel(
   modifier: Modifier = Modifier,
-  border: Brush? = null,
-  padding: PaddingValues = PaddingValues(18.dp),
+  border: Color? = null,
+  padding: PaddingValues = PaddingValues(16.dp),
   onClick: (() -> Unit)? = null,
   content: @Composable ColumnScope.() -> Unit,
 ) {
-  val shape = RoundedCornerShape(24.dp)
   Column(
     modifier
-      .clip(shape)
-      .background(Brush.verticalGradient(listOf(C.SurfaceHigh.copy(alpha = 0.92f), C.Surface.copy(alpha = 0.92f))))
-      .border(1.dp, border ?: Brush.linearGradient(listOf(C.StrokeStrong, C.Stroke)), shape)
+      .clip(PanelShape)
+      .background(C.Surface)
+      .border(1.dp, border ?: C.Line, PanelShape)
       .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
       .padding(padding),
     content = content,
   )
 }
 
-/** Круглый значок с градиентом — у каждого раздела свой */
+/** Строка действия в списке: значок, название, пояснение, состояние справа */
 @Composable
-fun IconBadge(icon: ImageVector, colors: List<Color>, size: Dp = 48.dp) {
-  Box(
+fun ActionRow(icon: ImageVector, title: String, subtitle: String, status: String? = null, onClick: () -> Unit) {
+  Row(
     Modifier
-      .size(size)
-      .clip(RoundedCornerShape(size * 0.32f))
-      .background(Brush.linearGradient(colors)),
-    contentAlignment = Alignment.Center,
+      .fillMaxWidth()
+      .clickable(onClick = onClick)
+      .heightIn(min = 64.dp)
+      .padding(horizontal = 16.dp, vertical = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
   ) {
-    Icon(icon, null, tint = Color.White, modifier = Modifier.size(size * 0.52f))
+    Icon(icon, null, tint = C.TextDim, modifier = Modifier.size(24.dp))
+    Spacer(Modifier.width(16.dp))
+    Column(Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.titleMedium, color = C.Text)
+      Spacer(Modifier.height(2.dp))
+      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = C.TextDim)
+      if (status != null) {
+        Spacer(Modifier.height(4.dp))
+        Text(status, style = MaterialTheme.typography.labelMedium, color = C.Accent)
+      }
+    }
+    Spacer(Modifier.width(8.dp))
+    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = C.TextMuted, modifier = Modifier.size(24.dp))
   }
 }
 
+/** Список строк в одной панели, с разделителями между ними */
 @Composable
-fun Chip(text: String, color: Color = C.TextDim, filled: Boolean = false) {
-  val shape = RoundedCornerShape(50)
-  Text(
-    text,
-    color = if (filled) Color.White else color,
-    style = MaterialTheme.typography.labelMedium,
-    modifier = Modifier
-      .clip(shape)
-      .background(if (filled) color.copy(alpha = 0.9f) else color.copy(alpha = 0.12f))
-      .padding(horizontal = 10.dp, vertical = 5.dp),
-  )
-}
-
-@Composable
-fun ActionTile(icon: ImageVector, colors: List<Color>, title: String, subtitle: String, badge: String? = null, badgeColor: Color = C.Teal, onClick: () -> Unit) {
-  GlassCard(Modifier.fillMaxWidth(), onClick = onClick, padding = PaddingValues(16.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      IconBadge(icon, colors)
-      Spacer(Modifier.width(14.dp))
-      Column(Modifier.weight(1f)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Text(title, style = MaterialTheme.typography.titleMedium, color = C.Text, modifier = Modifier.weight(1f, fill = false))
-          if (badge != null) {
-            Spacer(Modifier.width(8.dp))
-            Chip(badge, badgeColor)
-          }
-        }
-        Spacer(Modifier.height(3.dp))
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = C.TextDim)
-      }
-      Spacer(Modifier.width(8.dp))
-      Icon(Icons.AutoMirrored.Rounded.ArrowForwardIos, null, tint = C.TextMuted, modifier = Modifier.size(16.dp))
+fun RowGroup(vararg rows: @Composable () -> Unit) {
+  Panel(Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+    rows.forEachIndexed { i, row ->
+      row()
+      if (i < rows.lastIndex) HorizontalDivider(Modifier.padding(start = 56.dp), color = C.Line)
     }
   }
 }
@@ -219,9 +188,10 @@ fun ActionTile(icon: ImageVector, colors: List<Color>, title: String, subtitle: 
 /** Шапка экрана с кнопкой «назад» */
 @Composable
 fun TopBar(title: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier) {
-  Row(modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+  Row(modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
     if (onBack != null) {
       IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Назад", tint = C.Text) }
+      Spacer(Modifier.width(4.dp))
     } else {
       Spacer(Modifier.width(16.dp))
     }
@@ -231,76 +201,63 @@ fun TopBar(title: String, onBack: (() -> Unit)?, modifier: Modifier = Modifier) 
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
-  Text(text.uppercase(), style = MaterialTheme.typography.labelSmall, color = C.TextMuted, modifier = modifier.padding(start = 4.dp, bottom = 8.dp))
+  Text(text, style = MaterialTheme.typography.titleSmall, color = C.TextDim, modifier = modifier.padding(start = 2.dp, bottom = 8.dp))
 }
 
-private fun toneIcon(t: Tone): Pair<ImageVector, Color> = when (t) {
-  Tone.OK -> Icons.Rounded.CheckCircle to C.Ok
-  Tone.WARN -> Icons.Rounded.WarningAmber to C.Warn
-  Tone.FAIL -> Icons.Rounded.Close to C.Fail
-  Tone.HINT -> Icons.Rounded.Lightbulb to C.Sky
-  Tone.INFO -> Icons.Rounded.Info to C.TextDim
+/** Пояснение под шапкой экрана действия */
+@Composable
+fun Intro(text: String) {
+  Text(text, style = MaterialTheme.typography.bodyLarge, color = C.TextDim)
+  Spacer(Modifier.height(20.dp))
 }
 
-/** Живой журнал операции: строки появляются по мере работы, как в окне скрипта */
+/** Значки журнала — те же, что печатает скрипт для компьютера */
+@Composable
+private fun toneMark(t: Tone): Pair<String, Color> = when (t) {
+  Tone.OK -> "✔" to C.Ok
+  Tone.WARN -> "!" to C.Warn
+  Tone.FAIL -> "✖" to C.Fail
+  Tone.HINT -> "›" to C.Info
+  Tone.INFO -> " " to C.TextMuted
+}
+
+/** Журнал операции: строки появляются по мере работы, как в окне скрипта */
 @Composable
 fun LogPanel(lines: List<Line>, busy: Boolean, modifier: Modifier = Modifier) {
   AnimatedVisibility(lines.isNotEmpty() || busy, enter = fadeIn() + expandVertically()) {
-    GlassCard(modifier.fillMaxWidth(), padding = PaddingValues(16.dp)) {
-      lines.forEachIndexed { i, l ->
-        val (icon, color) = toneIcon(l.tone)
-        Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-          Icon(icon, null, tint = color, modifier = Modifier.size(18.dp).padding(top = 1.dp))
-          Spacer(Modifier.width(10.dp))
+    Column(
+      modifier
+        .fillMaxWidth()
+        .clip(PanelShape)
+        .background(C.Sunken)
+        .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+      Text("Журнал", style = MaterialTheme.typography.labelMedium, color = C.TextMuted)
+      Spacer(Modifier.height(6.dp))
+      lines.forEach { l ->
+        val (mark, color) = toneMark(l.tone)
+        Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.Top) {
+          Text(mark, color = color, fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(18.dp))
           Text(
             l.text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (l.tone == Tone.INFO) C.TextDim else C.Text,
-            fontWeight = if (l.tone == Tone.FAIL || (l.tone == Tone.OK && i == lines.lastIndex)) FontWeight.SemiBold else FontWeight.Normal,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp,
+            lineHeight = 20.sp,
+            color = when (l.tone) {
+              Tone.INFO -> C.TextDim
+              Tone.FAIL -> C.Fail
+              else -> C.Text
+            },
           )
         }
       }
       if (busy) {
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-          CircularProgressIndicator(Modifier.size(16.dp), color = C.Teal, strokeWidth = 2.dp)
-          Spacer(Modifier.width(10.dp))
-          Text("Работаю с телевизором…", style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
+        Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+          CircularProgressIndicator(Modifier.size(14.dp), color = C.Accent, strokeWidth = 2.dp)
+          Spacer(Modifier.width(8.dp))
+          Text("работаю с телевизором…", fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = C.TextDim)
         }
       }
-    }
-  }
-}
-
-/** Радар поиска: расходящиеся волны и вращающийся луч вокруг значка телевизора */
-@Composable
-fun Radar(active: Boolean, modifier: Modifier = Modifier, center: @Composable BoxScope.() -> Unit) {
-  val t = rememberInfiniteTransition(label = "radar")
-  val wave by t.animateFloat(0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "wave")
-  val sweep by t.animateFloat(0f, 360f, infiniteRepeatable(tween(2600, easing = LinearEasing)), label = "sweep")
-  val pulse by t.animateFloat(0.92f, 1.04f, infiniteRepeatable(tween(1100), RepeatMode.Reverse), label = "pulse")
-  Box(modifier, contentAlignment = Alignment.Center) {
-    Canvas(Modifier.fillMaxSize()) {
-      val r = size.minDimension / 2
-      for (k in 1..3) drawCircle(C.StrokeStrong, radius = r * k / 3f, style = Stroke(1.dp.toPx()))
-      if (active) {
-        for (k in 0..2) {
-          val p = (wave + k / 3f) % 1f
-          drawCircle(C.Teal.copy(alpha = (1f - p) * 0.45f), radius = r * (0.25f + p * 0.75f), style = Stroke(2.dp.toPx()))
-        }
-        rotateDraw(sweep) {
-          drawArc(
-            Brush.sweepGradient(listOf(Color.Transparent, C.Violet.copy(alpha = 0.0f), C.Violet.copy(alpha = 0.45f)), center = this.center),
-            startAngle = -60f, sweepAngle = 60f, useCenter = true,
-          )
-        }
-      }
-    }
-    Box(Modifier.size(92.dp), contentAlignment = Alignment.Center) {
-      Box(
-        Modifier.size(92.dp * (if (active) pulse else 1f)).clip(CircleShape).background(C.Brand),
-        contentAlignment = Alignment.Center,
-        content = center,
-      )
     }
   }
 }
@@ -309,52 +266,53 @@ fun Radar(active: Boolean, modifier: Modifier = Modifier, center: @Composable Bo
 @Composable
 fun TvConfirmIllustration(modifier: Modifier = Modifier) {
   val t = rememberInfiniteTransition(label = "tv")
-  val glow by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "glow")
+  val blink by t.animateFloat(0.45f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "ok")
+  val p = LocalPalette.current
   Box(modifier, contentAlignment = Alignment.Center) {
     Canvas(Modifier.fillMaxSize()) {
       val w = size.width
       val h = size.height
-      val tvW = w * 0.92f
+      val tvW = w * 0.86f
       val tvH = tvW * 0.58f
       val left = (w - tvW) / 2
       val top = (h - tvH) / 2 - h * 0.04f
-      drawRoundRect(C.SurfaceHigh, Offset(left, top), Size(tvW, tvH), CornerRadius(22f))
-      drawRoundRect(C.StrokeStrong, Offset(left, top), Size(tvW, tvH), CornerRadius(22f), style = Stroke(3f))
-      drawRoundRect(Color(0xFF0D1324), Offset(left + 14f, top + 14f), Size(tvW - 28f, tvH - 28f), CornerRadius(12f))
+      val stroke = 2.dp.toPx()
+      drawRoundRect(p.surface, Offset(left, top), Size(tvW, tvH), CornerRadius(16f))
+      drawRoundRect(p.field, Offset(left, top), Size(tvW, tvH), CornerRadius(16f), style = Stroke(stroke))
       // подставка
-      drawRoundRect(C.StrokeStrong, Offset(w / 2 - tvW * 0.16f, top + tvH + 10f), Size(tvW * 0.32f, 8f), CornerRadius(4f))
+      drawRoundRect(p.field, Offset(w / 2 - tvW * 0.14f, top + tvH + 10f), Size(tvW * 0.28f, stroke * 2), CornerRadius(4f))
       // окно-диалог
-      val dW = tvW * 0.62f
-      val dH = tvH * 0.56f
+      val dW = tvW * 0.6f
+      val dH = tvH * 0.58f
       val dl = (w - dW) / 2
       val dt = top + (tvH - dH) / 2
-      drawRoundRect(Color(0xFF1E2740), Offset(dl, dt), Size(dW, dH), CornerRadius(14f))
-      drawRoundRect(C.Text.copy(alpha = 0.85f), Offset(dl + dW * 0.08f, dt + dH * 0.16f), Size(dW * 0.6f, dH * 0.08f), CornerRadius(6f))
-      drawRoundRect(C.TextMuted, Offset(dl + dW * 0.08f, dt + dH * 0.32f), Size(dW * 0.8f, dH * 0.05f), CornerRadius(4f))
-      drawRoundRect(C.TextMuted, Offset(dl + dW * 0.08f, dt + dH * 0.42f), Size(dW * 0.55f, dH * 0.05f), CornerRadius(4f))
-      // чекбокс «Всегда»
-      drawRoundRect(C.Teal, Offset(dl + dW * 0.08f, dt + dH * 0.56f), Size(dH * 0.11f, dH * 0.11f), CornerRadius(4f))
-      drawRoundRect(C.TextDim, Offset(dl + dW * 0.08f + dH * 0.16f, dt + dH * 0.585f), Size(dW * 0.42f, dH * 0.05f), CornerRadius(4f))
-      // кнопка «ОК» пульсирует
-      drawRoundRect(C.Teal.copy(alpha = glow), Offset(dl + dW * 0.62f, dt + dH * 0.76f), Size(dW * 0.3f, dH * 0.15f), CornerRadius(10f))
-      drawRoundRect(C.TextMuted.copy(alpha = 0.5f), Offset(dl + dW * 0.28f, dt + dH * 0.76f), Size(dW * 0.3f, dH * 0.15f), CornerRadius(10f))
+      drawRoundRect(p.sunken, Offset(dl, dt), Size(dW, dH), CornerRadius(10f))
+      drawRoundRect(p.text, Offset(dl + dW * 0.08f, dt + dH * 0.15f), Size(dW * 0.58f, dH * 0.08f), CornerRadius(4f))
+      drawRoundRect(p.text3, Offset(dl + dW * 0.08f, dt + dH * 0.31f), Size(dW * 0.8f, dH * 0.05f), CornerRadius(3f))
+      drawRoundRect(p.text3, Offset(dl + dW * 0.08f, dt + dH * 0.41f), Size(dW * 0.55f, dH * 0.05f), CornerRadius(3f))
+      // флажок «Всегда»
+      drawRoundRect(p.accent, Offset(dl + dW * 0.08f, dt + dH * 0.55f), Size(dH * 0.11f, dH * 0.11f), CornerRadius(3f))
+      drawRoundRect(p.text2, Offset(dl + dW * 0.08f + dH * 0.16f, dt + dH * 0.58f), Size(dW * 0.4f, dH * 0.05f), CornerRadius(3f))
+      // «Отмена» и мигающая «ОК»
+      drawRoundRect(p.line, Offset(dl + dW * 0.28f, dt + dH * 0.75f), Size(dW * 0.3f, dH * 0.15f), CornerRadius(6f))
+      drawRoundRect(p.accent.copy(alpha = blink), Offset(dl + dW * 0.62f, dt + dH * 0.75f), Size(dW * 0.3f, dH * 0.15f), CornerRadius(6f))
     }
   }
 }
 
+/** Подсказка или предупреждение: значок цвета смысла, текст основного цвета */
 @Composable
-fun Hint(text: String, icon: ImageVector = Icons.Rounded.Lightbulb, color: Color = C.Sky, modifier: Modifier = Modifier) {
+fun Hint(text: String, icon: ImageVector = Icons.Rounded.Info, color: Color = C.Info, modifier: Modifier = Modifier) {
   Row(
     modifier
       .fillMaxWidth()
-      .clip(RoundedCornerShape(18.dp))
-      .background(color.copy(alpha = 0.1f))
-      .border(1.dp, color.copy(alpha = 0.25f), RoundedCornerShape(18.dp))
-      .padding(14.dp),
+      .clip(ControlShape)
+      .background(C.Sunken)
+      .padding(horizontal = 14.dp, vertical = 12.dp),
     verticalAlignment = Alignment.Top,
   ) {
-    Icon(icon, null, tint = color, modifier = Modifier.size(20.dp))
-    Spacer(Modifier.width(10.dp))
+    Icon(icon, null, tint = color, modifier = Modifier.size(20.dp).padding(top = 1.dp))
+    Spacer(Modifier.width(12.dp))
     Text(text, style = MaterialTheme.typography.bodyMedium, color = C.Text)
   }
 }
@@ -362,4 +320,14 @@ fun Hint(text: String, icon: ImageVector = Icons.Rounded.Lightbulb, color: Color
 @Composable
 fun Centered(text: String, modifier: Modifier = Modifier) {
   Text(text, modifier = modifier.fillMaxWidth(), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
+}
+
+/** Колонка кнопок внизу экрана: всегда видна, над системной панелью */
+@Composable
+fun BottomActions(content: @Composable ColumnScope.() -> Unit) {
+  Column(
+    Modifier.fillMaxWidth().background(C.Bg).padding(horizontal = 20.dp, vertical = 12.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp),
+    content = content,
+  )
 }

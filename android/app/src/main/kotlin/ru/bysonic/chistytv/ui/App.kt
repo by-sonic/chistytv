@@ -20,14 +20,15 @@ private val depth = mapOf(
 @Composable
 fun ChistyApp(vm: MainViewModel, finish: () -> Unit) {
   BackHandler { if (!vm.back()) finish() }
-  GlowBackground {
+  AppBackground {
     AnimatedContent(
       targetState = vm.screen,
       transitionSpec = {
         val forward = (depth[targetState] ?: 0) >= (depth[initialState] ?: 0)
         val dir = if (forward) 1 else -1
-        (slideInHorizontally(tween(320)) { it / 5 * dir } + fadeIn(tween(320))) togetherWith
-          (slideOutHorizontally(tween(260)) { -it / 6 * dir } + fadeOut(tween(200)))
+        // Короткий сдвиг с затуханием: показывает направление, не отвлекает
+        (slideInHorizontally(tween(220)) { it / 12 * dir } + fadeIn(tween(220))) togetherWith
+          (slideOutHorizontally(tween(180)) { -it / 12 * dir } + fadeOut(tween(160)))
       },
       label = "screen",
     ) { s ->

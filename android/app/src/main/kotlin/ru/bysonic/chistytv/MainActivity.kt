@@ -1,5 +1,7 @@
 package ru.bysonic.chistytv
 
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -14,8 +16,11 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    // Тёмные системные панели под тёмный интерфейс
-    enableEdgeToEdge(SystemBarStyle.dark(android.graphics.Color.TRANSPARENT), SystemBarStyle.dark(android.graphics.Color.TRANSPARENT))
+    // Системные панели прозрачные, значки светлые или тёмные — по теме телефона.
+    // Под кнопками навигации — фон приложения, а не белая подложка системы.
+    val clear = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
+    enableEdgeToEdge(statusBarStyle = clear, navigationBarStyle = clear)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
     setContent { ChistyTVTheme { ChistyApp(vm, ::finish) } }
   }
 }

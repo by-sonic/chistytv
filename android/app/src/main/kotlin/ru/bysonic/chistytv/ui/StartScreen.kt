@@ -7,9 +7,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,15 +22,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Radar
-import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -41,10 +40,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import ru.bysonic.chistytv.MainViewModel
 import ru.bysonic.chistytv.Screen
@@ -96,118 +95,97 @@ private val guides = listOf(
 @Composable
 fun StartScreen(vm: MainViewModel) {
   var tab by remember { mutableIntStateOf(0) }
-  Column(
-    Modifier
-      .fillMaxSize()
-      .verticalScroll(rememberScrollState())
-      .statusBarsPadding()
-      .navigationBarsPadding()
-      .padding(horizontal = 20.dp),
-  ) {
-    Spacer(Modifier.height(28.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      Box(Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(C.Brand), contentAlignment = Alignment.Center) {
-        Icon(Icons.Rounded.Tv, null, tint = Color.White, modifier = Modifier.size(34.dp))
-        Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(16.dp).align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp))
-      }
-      Spacer(Modifier.width(16.dp))
-      Column {
-        Text("ЧистыйТВ", style = MaterialTheme.typography.displaySmall, color = C.Text)
-        Text("без рекламы · с телефона", style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
-      }
-    }
-    Spacer(Modifier.height(22.dp))
-    Text(
-      "Уберёт рекламу и слежку с телевизора, поставит YouTube без тормозов и чистый главный экран. Ничего не удаляется — всё возвращается одной кнопкой.",
-      style = MaterialTheme.typography.bodyLarge,
-      color = C.TextDim,
-    )
+  Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+      Spacer(Modifier.height(32.dp))
+      Text("ЧистыйТВ", style = MaterialTheme.typography.displaySmall, color = C.Text)
+      Spacer(Modifier.height(4.dp))
+      Text("Чистка телевизора с телефона", style = MaterialTheme.typography.titleMedium, color = C.TextDim)
+      Spacer(Modifier.height(16.dp))
+      Text(
+        "Уберёт рекламу и слежку, поставит YouTube без тормозов и чистый главный экран. Ничего не удаляется: всё возвращается одной кнопкой.",
+        style = MaterialTheme.typography.bodyLarge,
+        color = C.TextDim,
+      )
 
-    vm.lastTv?.let { (address, name) ->
-      Spacer(Modifier.height(20.dp))
-      GlassCard(Modifier.fillMaxWidth(), onClick = { vm.reconnectLast() }, border = C.Brand) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          IconBadge(Icons.Rounded.History, listOf(C.Violet, C.Teal), 44.dp)
-          Spacer(Modifier.width(14.dp))
-          Column(Modifier.weight(1f)) {
-            Text("Продолжить с $name", style = MaterialTheme.typography.titleMedium, color = C.Text)
-            Text(address, style = MaterialTheme.typography.bodySmall, color = C.TextDim)
+      vm.lastTv?.let { (address, name) ->
+        Spacer(Modifier.height(24.dp))
+        Panel(Modifier.fillMaxWidth(), onClick = { vm.reconnectLast() }, padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.History, null, tint = C.TextDim, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+              Text("Продолжить с $name", style = MaterialTheme.typography.titleMedium, color = C.Text)
+              Text(address, style = MaterialTheme.typography.bodySmall, color = C.TextDim)
+            }
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = C.TextMuted)
           }
         }
       }
-    }
 
-    Spacer(Modifier.height(24.dp))
-    SectionTitle("Как подготовить телевизор")
-    GlassCard(Modifier.fillMaxWidth()) {
-      Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        guides.forEachIndexed { i, g ->
-          val on = i == tab
-          Text(
-            g.tab,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (on) Color.White else C.TextDim,
-            modifier = Modifier
-              .clip(RoundedCornerShape(50))
-              .background(if (on) C.Brand else androidx.compose.ui.graphics.SolidColor(C.Stroke))
-              .clickable { tab = i }
-              .padding(horizontal = 14.dp, vertical = 8.dp),
-          )
-        }
-      }
-      Spacer(Modifier.height(16.dp))
-      AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "guide") { t ->
-        Column {
-          guides[t].steps.forEachIndexed { i, s ->
-            Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
-              Box(Modifier.size(24.dp).clip(CircleShape).background(C.Violet.copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
-                Text("${i + 1}", style = MaterialTheme.typography.labelMedium, color = C.Text, fontWeight = FontWeight.Bold)
-              }
-              Spacer(Modifier.width(12.dp))
-              Text(s, style = MaterialTheme.typography.bodyMedium, color = C.Text, modifier = Modifier.padding(top = 2.dp))
+      Spacer(Modifier.height(28.dp))
+      SectionTitle("Как включить отладку на телевизоре")
+      Panel(Modifier.fillMaxWidth(), padding = PaddingValues(0.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+          guides.forEachIndexed { i, g ->
+            val on = i == tab
+            // Вкладка: подпись и полоска акцента под выбранной, шириной с подпись
+            Column(Modifier.clickable { tab = i }.padding(horizontal = 8.dp).padding(top = 14.dp).width(IntrinsicSize.Max)) {
+              Text(g.tab, style = MaterialTheme.typography.titleSmall, color = if (on) C.Text else C.TextDim)
+              Spacer(Modifier.height(10.dp))
+              Box(Modifier.fillMaxWidth().height(2.dp).background(if (on) C.Accent else Color.Transparent))
             }
           }
-          guides[t].note?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, style = MaterialTheme.typography.bodySmall, color = C.TextDim)
+        }
+        HorizontalDivider(color = C.Line)
+        AnimatedContent(tab, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "guide") { t ->
+          Column(Modifier.padding(16.dp)) {
+            guides[t].steps.forEachIndexed { i, s ->
+              Row(Modifier.padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
+                Text("${i + 1}.", style = MaterialTheme.typography.bodyMedium, color = C.TextMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(24.dp))
+                Text(s, style = MaterialTheme.typography.bodyMedium, color = C.Text)
+              }
+            }
+            guides[t].note?.let {
+              Spacer(Modifier.height(8.dp))
+              Text(it, style = MaterialTheme.typography.bodySmall, color = C.TextDim)
+            }
           }
         }
       }
+
+      if (vm.discovery.vpnActive()) {
+        Spacer(Modifier.height(14.dp))
+        Hint("На телефоне включён VPN. ЧистыйТВ попробует обойти его для домашней сети, но если телевизор не найдётся, выключите VPN на время настройки.", Icons.Rounded.VpnLock, C.Warn)
+      }
+
+      Spacer(Modifier.height(8.dp))
+      var keyReset by remember { mutableStateOf(0) }
+      Text(
+        when (keyReset) {
+          0 -> "Сбросить ключ подключения"
+          1 -> "Точно сбросить? Телевизоры снова спросят «Разрешить отладку?»"
+          else -> "Ключ сброшен. Старый отзовите на ТВ: «Для разработчиков» → «Отозвать авторизации отладки»."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (keyReset == 1) C.Warn else C.TextDim,
+        textDecoration = if (keyReset < 2) TextDecoration.Underline else null,
+        modifier = Modifier
+          .clickable(enabled = keyReset < 2) {
+            if (keyReset == 1) vm.resetAdbKey()
+            keyReset++
+          }
+          .padding(vertical = 12.dp),
+      )
+      Text(
+        "Телефон и телевизор должны быть в одной Wi-Fi сети. Приложение говорит только с вашим ТВ и скачивает программы с их официальных страниц на GitHub.",
+        style = MaterialTheme.typography.bodySmall,
+        color = C.TextMuted,
+      )
+      Spacer(Modifier.height(16.dp))
     }
-
-    Spacer(Modifier.height(12.dp))
-    var keyReset by remember { mutableStateOf(0) }
-    Text(
-      when (keyReset) {
-        0 -> "Сбросить ключ подключения"
-        1 -> "Точно сбросить? Телевизоры снова спросят «Разрешить отладку?»"
-        else -> "Ключ сброшен. Старый отзовите на ТВ: «Для разработчиков» → «Отозвать авторизации отладки»."
-      },
-      style = MaterialTheme.typography.bodySmall,
-      color = C.TextDim,
-      modifier = Modifier
-        .clickable(enabled = keyReset < 2) {
-          if (keyReset == 1) vm.resetAdbKey()
-          keyReset++
-        }
-        .padding(vertical = 8.dp),
-    )
-
-    if (vm.discovery.vpnActive()) {
-      Spacer(Modifier.height(14.dp))
-      Hint("На телефоне включён VPN. ЧистыйТВ попробует обойти его для домашней сети, но если телевизор не найдётся — выключите VPN на время настройки.", Icons.Rounded.VpnLock, C.Warn)
+    BottomActions {
+      PrimaryButton("Найти телевизор", { vm.go(Screen.Search); vm.startScan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Search)
     }
-
-    Spacer(Modifier.height(24.dp))
-    GradientButton("Найти телевизор", { vm.go(Screen.Search); vm.startScan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Radar)
-    Spacer(Modifier.height(14.dp))
-    Text(
-      "Телефон и телевизор — в одной Wi-Fi сети. Данные никуда не отправляются: приложение говорит только с вашим ТВ и скачивает программы с их официальных GitHub.",
-      style = MaterialTheme.typography.bodySmall,
-      color = C.TextMuted,
-      textAlign = TextAlign.Center,
-      modifier = Modifier.fillMaxWidth(),
-    )
-    Spacer(Modifier.height(24.dp))
   }
 }

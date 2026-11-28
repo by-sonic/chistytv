@@ -1,13 +1,11 @@
 package ru.bysonic.chistytv.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -20,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -32,9 +29,12 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material.icons.rounded.WifiFind
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -50,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,108 +61,101 @@ import ru.bysonic.chistytv.Screen
 import ru.bysonic.chistytv.adb.FoundTv
 import ru.bysonic.chistytv.adb.TvConnection
 import ru.bysonic.chistytv.ui.theme.C
+import ru.bysonic.chistytv.ui.theme.Golos
 
 @Composable
 fun SearchScreen(vm: MainViewModel) {
   var manual by remember { mutableStateOf(false) }
   Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
     TopBar("Поиск телевизора", onBack = { vm.stopScan(); vm.back() })
+    if (vm.scanning) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Line)
+    else HorizontalDivider(color = C.Line)
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-      Radar(vm.scanning, Modifier.fillMaxWidth().aspectRatio(1.25f)) {
-        Icon(Icons.Rounded.Tv, null, tint = Color.White, modifier = Modifier.size(44.dp))
-      }
+      Spacer(Modifier.height(28.dp))
       Text(
         when {
           vm.scanning -> "Ищу телевизор в вашей Wi-Fi сети…"
           vm.found.isEmpty() -> "Телевизор не нашёлся"
-          else -> "Нашёл — выберите телевизор"
+          else -> "Выберите телевизор"
         },
         style = MaterialTheme.typography.headlineSmall,
         color = C.Text,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth(),
       )
       if (vm.scannedNets.isNotEmpty()) {
         Spacer(Modifier.height(4.dp))
-        Centered("Сеть ${vm.scannedNets.joinToString()}")
+        Text("Сеть ${vm.scannedNets.joinToString()}", style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
       }
-      Spacer(Modifier.height(18.dp))
+      Spacer(Modifier.height(20.dp))
 
       val pairing = vm.found.filter { it.kind == FoundTv.Kind.PAIRING }
-      vm.found.filter { it.kind != FoundTv.Kind.PAIRING }.forEach { tv ->
-        AnimatedVisibility(true, enter = fadeIn() + slideInVertically { it / 2 }) {
-          FoundTvCard(tv) {
-            if (tv.kind == FoundTv.Kind.WIRELESS_DEBUG) vm.connect(tv.address, tls = true) else vm.connect(tv.address)
-          }
-        }
-        Spacer(Modifier.height(10.dp))
-      }
-      if (pairing.isNotEmpty()) {
-        GlassCard(Modifier.fillMaxWidth(), onClick = { vm.go(Screen.Pair) }, border = C.Brand) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(Icons.Rounded.Key, listOf(C.Pink, C.Violet), 44.dp)
-            Spacer(Modifier.width(14.dp))
-            Column {
-              Text("Телевизор ждёт код", style = MaterialTheme.typography.titleMedium, color = C.Text)
-              Text("На экране ТВ открыто «Подключить по коду» — введите шесть цифр", style = MaterialTheme.typography.bodySmall, color = C.TextDim)
+      val tvs = vm.found.filter { it.kind != FoundTv.Kind.PAIRING }
+      if (tvs.isNotEmpty() || pairing.isNotEmpty()) {
+        val rows = mutableListOf<@Composable () -> Unit>()
+        tvs.forEach { tv ->
+          rows += {
+            FoundTvRow(tv) {
+              if (tv.kind == FoundTv.Kind.WIRELESS_DEBUG) vm.connect(tv.address, tls = true) else vm.connect(tv.address)
             }
           }
         }
-        Spacer(Modifier.height(10.dp))
+        if (pairing.isNotEmpty()) {
+          rows += {
+            ActionRow(Icons.Rounded.Key, "Телевизор ждёт код", "На экране ТВ открыто «Подключить по коду»: введите шесть цифр") { vm.go(Screen.Pair) }
+          }
+        }
+        RowGroup(*rows.toTypedArray())
+        Spacer(Modifier.height(16.dp))
       }
 
       if (!vm.scanning && vm.found.isEmpty()) {
-        GlassCard(Modifier.fillMaxWidth()) {
-          Text("Проверьте:", style = MaterialTheme.typography.titleSmall, color = C.Text)
-          Spacer(Modifier.height(8.dp))
+        SectionTitle("Проверьте")
+        Panel(Modifier.fillMaxWidth()) {
           listOf(
-            "телевизор включён и в той же Wi-Fi сети, что телефон",
-            "на ТВ включена «Отладка по USB» и «Отладка по сети» (или ADB Mode в сервисном меню)",
-            "в роутере нет «изоляции клиентов» и это не гостевая сеть",
-            "Android 11+ без «Отладки по сети» — подключитесь по коду",
-          ).forEach { Text("•  $it", style = MaterialTheme.typography.bodyMedium, color = C.TextDim, modifier = Modifier.padding(vertical = 3.dp)) }
+            "Телевизор включён и в той же Wi-Fi сети, что телефон.",
+            "На ТВ включена «Отладка по USB» и «Отладка по сети» (или ADB Mode в сервисном меню).",
+            "В роутере нет «изоляции клиентов», и это не гостевая сеть.",
+            "Android 11 и новее без «Отладки по сети»: подключитесь по коду.",
+          ).forEachIndexed { i, s ->
+            Row(Modifier.padding(vertical = 4.dp)) {
+              Text("${i + 1}.", style = MaterialTheme.typography.bodyMedium, color = C.TextMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(24.dp))
+              Text(s, style = MaterialTheme.typography.bodyMedium, color = C.Text)
+            }
+          }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
       }
       if (vm.vpnActive) {
         Hint("На телефоне включён VPN. Если телевизор не находится, выключите VPN на время настройки.", Icons.Rounded.VpnLock, C.Warn)
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(16.dp))
       }
     }
-    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    BottomActions {
       Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        GhostButton("Ввести IP", { manual = true }, Modifier.weight(1f), Icons.Rounded.Edit)
-        GhostButton("По коду", { vm.go(Screen.Pair) }, Modifier.weight(1f), Icons.Rounded.Key)
+        SecondaryButton("Ввести IP", { manual = true }, Modifier.weight(1f), Icons.Rounded.Edit)
+        SecondaryButton("По коду", { vm.go(Screen.Pair) }, Modifier.weight(1f), Icons.Rounded.Key)
       }
-      if (!vm.scanning) GradientButton("Искать снова", { vm.startScan() }, Modifier.fillMaxWidth(), Icons.Rounded.Refresh)
+      if (!vm.scanning) PrimaryButton("Искать снова", { vm.startScan() }, Modifier.fillMaxWidth(), Icons.Rounded.Refresh)
     }
   }
   if (manual) ManualIpDialog(onDismiss = { manual = false }) { manual = false; vm.connect(it) }
 }
 
 @Composable
-private fun FoundTvCard(tv: FoundTv, onClick: () -> Unit) {
-  GlassCard(Modifier.fillMaxWidth(), onClick = onClick, border = androidx.compose.ui.graphics.Brush.linearGradient(listOf(C.Teal.copy(alpha = 0.6f), C.Violet.copy(alpha = 0.4f)))) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      IconBadge(Icons.Rounded.Tv, listOf(C.Teal, C.Sky), 48.dp)
-      Spacer(Modifier.width(14.dp))
-      Column(Modifier.weight(1f)) {
-        // mDNS-имя беспроводной отладки — «adb-<серийный номер>-<случайный хвост>»: показываем только серийник
-        val wireless = tv.kind == FoundTv.Kind.WIRELESS_DEBUG
-        val serial = if (wireless) tv.name.removePrefix("adb-").substringBeforeLast('-') else ""
-        Text(
-          when {
-            wireless -> "Беспроводная отладка (Android 11+)"
-            tv.name.isNotBlank() -> tv.name
-            else -> "Телевизор с отладкой по сети"
-          },
-          style = MaterialTheme.typography.titleMedium, color = C.Text,
-        )
-        Text(tv.address + if (serial.isNotBlank()) " · $serial" else "", style = MaterialTheme.typography.bodySmall, color = C.TextDim)
-      }
-      Chip("Подключить", C.Teal, filled = true)
-    }
-  }
+private fun FoundTvRow(tv: FoundTv, onClick: () -> Unit) {
+  // mDNS-имя беспроводной отладки — «adb-<серийный номер>-<случайный хвост>»: показываем только серийник
+  val wireless = tv.kind == FoundTv.Kind.WIRELESS_DEBUG
+  val serial = if (wireless) tv.name.removePrefix("adb-").substringBeforeLast('-') else ""
+  ActionRow(
+    Icons.Rounded.Tv,
+    when {
+      wireless -> "Беспроводная отладка (Android 11+)"
+      tv.name.isNotBlank() -> tv.name
+      else -> "Телевизор с отладкой по сети"
+    },
+    tv.address + if (serial.isNotBlank()) ", $serial" else "",
+    "Подключить",
+    onClick,
+  )
 }
 
 @Composable
@@ -171,44 +163,60 @@ private fun ManualIpDialog(onDismiss: () -> Unit, onConnect: (String) -> Unit) {
   var ip by rememberSaveable { mutableStateOf("") }
   AlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = C.SurfaceHigh,
-    title = { Text("IP-адрес телевизора", color = C.Text) },
+    containerColor = C.Surface,
+    title = { Text("IP-адрес телевизора", color = C.Text, style = MaterialTheme.typography.titleLarge) },
     text = {
       Column {
-        Text("На ТВ: Настройки → Сеть → ваша сеть. Порт можно не писать — по умолчанию 5555.", style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
+        Text("На ТВ: Настройки → Сеть → ваша сеть. Порт можно не писать, по умолчанию 5555.", style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
         Spacer(Modifier.height(12.dp))
-        AppTextField(ip, { ip = it }, "192.168.1.50", KeyboardType.Uri)
+        AppTextField(ip, { ip = it }, "192.168.1.50", KeyboardType.Uri, label = "Адрес")
       }
     },
-    confirmButton = { TextButton({ if (ip.isNotBlank()) onConnect(ip) }) { Text("Подключить", color = C.Teal) } },
-    dismissButton = { TextButton(onDismiss) { Text("Отмена", color = C.TextDim) } },
+    confirmButton = { TextButton({ if (ip.isNotBlank()) onConnect(ip) }) { Text("Подключить", color = C.Accent, style = MaterialTheme.typography.labelLarge) } },
+    dismissButton = { TextButton(onDismiss) { Text("Отмена", color = C.TextDim, style = MaterialTheme.typography.labelLarge) } },
   )
 }
 
+/** Поле ввода: подпись над полем видна всегда, плейсхолдер — только пример значения */
 @Composable
-fun AppTextField(value: String, onChange: (String) -> Unit, placeholder: String, keyboard: KeyboardType = KeyboardType.Text, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null) {
-  OutlinedTextField(
-    value = value,
-    onValueChange = onChange,
-    placeholder = { Text(placeholder, color = C.TextMuted) },
-    singleLine = true,
-    keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-    shape = RoundedCornerShape(16.dp),
-    trailingIcon = trailing,
-    colors = OutlinedTextFieldDefaults.colors(
-      focusedBorderColor = C.Teal,
-      unfocusedBorderColor = C.StrokeStrong,
-      focusedTextColor = C.Text,
-      unfocusedTextColor = C.Text,
-      cursorColor = C.Teal,
-      focusedContainerColor = C.Bg.copy(alpha = 0.4f),
-      unfocusedContainerColor = C.Bg.copy(alpha = 0.4f),
-    ),
-    modifier = modifier.fillMaxWidth(),
-  )
+fun AppTextField(
+  value: String,
+  onChange: (String) -> Unit,
+  placeholder: String,
+  keyboard: KeyboardType = KeyboardType.Text,
+  modifier: Modifier = Modifier,
+  label: String? = null,
+  trailing: (@Composable () -> Unit)? = null,
+) {
+  Column(modifier.fillMaxWidth()) {
+    if (label != null) {
+      Text(label, style = MaterialTheme.typography.labelMedium, color = C.TextDim)
+      Spacer(Modifier.height(6.dp))
+    }
+    OutlinedTextField(
+      value = value,
+      onValueChange = onChange,
+      placeholder = { Text(placeholder, color = C.TextMuted, style = MaterialTheme.typography.bodyLarge) },
+      singleLine = true,
+      textStyle = MaterialTheme.typography.bodyLarge,
+      keyboardOptions = KeyboardOptions(keyboardType = keyboard),
+      shape = ControlShape,
+      trailingIcon = trailing,
+      colors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = C.Accent,
+        unfocusedBorderColor = C.Field,
+        focusedTextColor = C.Text,
+        unfocusedTextColor = C.Text,
+        cursorColor = C.Accent,
+        focusedContainerColor = C.Surface,
+        unfocusedContainerColor = C.Surface,
+      ),
+      modifier = Modifier.fillMaxWidth(),
+    )
+  }
 }
 
-/** Шесть клеток для кода — как в банковских приложениях */
+/** Шесть клеток для кода, как в банковских приложениях */
 @Composable
 fun CodeInput(code: String, onChange: (String) -> Unit, length: Int = 6) {
   BasicTextField(
@@ -225,12 +233,12 @@ fun CodeInput(code: String, onChange: (String) -> Unit, length: Int = 6) {
             Modifier
               .weight(1f)
               .aspectRatio(0.82f)
-              .clip(RoundedCornerShape(14.dp))
-              .background(C.Bg.copy(alpha = 0.5f))
-              .border(if (active) 2.dp else 1.dp, if (active) C.Teal else C.StrokeStrong, RoundedCornerShape(14.dp)),
+              .clip(ControlShape)
+              .background(C.Surface)
+              .border(if (active) 2.dp else 1.dp, if (active) C.Accent else C.Field, ControlShape),
             contentAlignment = Alignment.Center,
           ) {
-            Text(ch, style = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, color = C.Text))
+            Text(ch, style = TextStyle(fontFamily = Golos, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = C.Text))
           }
         }
       }
@@ -253,36 +261,42 @@ fun PairScreen(vm: MainViewModel) {
   Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
     TopBar("Подключение по коду", onBack = { vm.back() })
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
-      Hint("Для Android 11 и новее без «Отладки по сети». На ТВ: «Для разработчиков» → «Беспроводная отладка» → включить → «Подключить по коду».", Icons.Rounded.WifiFind, C.Sky)
-      Spacer(Modifier.height(18.dp))
-      SectionTitle("Код с экрана телевизора")
+      Spacer(Modifier.height(8.dp))
+      Hint("Для Android 11 и новее без «Отладки по сети». На ТВ: «Для разработчиков» → «Беспроводная отладка» → включить → «Подключить по коду».", Icons.Rounded.WifiFind)
+      Spacer(Modifier.height(20.dp))
+      Text("Код с экрана телевизора", style = MaterialTheme.typography.labelMedium, color = C.TextDim)
+      Spacer(Modifier.height(6.dp))
       CodeInput(code, { code = it })
-      Spacer(Modifier.height(18.dp))
-      SectionTitle("IP-адрес и порт из окна с кодом")
-      AppTextField(pairAddr, { pairAddr = it }, "192.168.1.50:37123", KeyboardType.Uri)
-      if (pairSvc != null) Text("Нашёл автоматически", style = MaterialTheme.typography.bodySmall, color = C.Ok, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
-      Spacer(Modifier.height(14.dp))
-      SectionTitle("IP-адрес и порт с главного экрана отладки")
-      AppTextField(connectAddr, { connectAddr = it }, "192.168.1.50:41235", KeyboardType.Uri)
+      Spacer(Modifier.height(20.dp))
+      AppTextField(pairAddr, { pairAddr = it }, "192.168.1.50:37123", KeyboardType.Uri, label = "IP-адрес и порт из окна с кодом")
+      if (pairSvc != null) Text("Нашёл автоматически", style = MaterialTheme.typography.bodySmall, color = C.Ok, modifier = Modifier.padding(top = 4.dp))
+      Spacer(Modifier.height(16.dp))
+      AppTextField(connectAddr, { connectAddr = it }, "192.168.1.50:41235", KeyboardType.Uri, label = "IP-адрес и порт с главного экрана отладки")
       Text(
-        if (connectSvc != null) "Нашёл автоматически" else "Там другой порт, не как у окна с кодом. Можно оставить пустым — найду сам.",
+        if (connectSvc != null) "Нашёл автоматически" else "Там другой порт, не как у окна с кодом. Можно оставить пустым: найду сам.",
         style = MaterialTheme.typography.bodySmall,
-        color = if (connectSvc != null) C.Ok else C.TextMuted,
-        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+        color = if (connectSvc != null) C.Ok else C.TextDim,
+        modifier = Modifier.padding(top = 4.dp),
       )
       vm.pairError?.let {
-        Spacer(Modifier.height(14.dp))
-        Hint(it, color = C.Fail)
+        Spacer(Modifier.height(16.dp))
+        Hint(it, Icons.Rounded.WarningAmber, C.Fail)
+      }
+      Spacer(Modifier.height(16.dp))
+    }
+    BottomActions {
+      PrimaryButton(
+        "Подключить",
+        { vm.pairAndConnect(pairAddr, code, connectAddr) },
+        Modifier.fillMaxWidth(),
+        icon = Icons.Rounded.Link,
+        enabled = code.length == 6 && pairAddr.isNotBlank(),
+        loading = vm.pairing,
+      )
+      if (code.length < 6 || pairAddr.isBlank()) {
+        Text("Введите шесть цифр кода и адрес из окна с кодом", style = MaterialTheme.typography.bodySmall, color = C.TextDim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
       }
     }
-    GradientButton(
-      "Подключить",
-      { vm.pairAndConnect(pairAddr, code, connectAddr) },
-      Modifier.fillMaxWidth().padding(20.dp),
-      icon = Icons.Rounded.Link,
-      enabled = code.length == 6 && pairAddr.isNotBlank(),
-      loading = vm.pairing,
-    )
   }
 }
 
@@ -291,38 +305,39 @@ fun ConnectingScreen(vm: MainViewModel) {
   val error = vm.connectError
   Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
     TopBar("Подключение", onBack = { vm.back() })
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-      TvConfirmIllustration(Modifier.fillMaxWidth().aspectRatio(1.35f))
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+      TvConfirmIllustration(Modifier.fillMaxWidth().aspectRatio(1.5f))
       if (error == null) {
-        Text("Подтвердите на телевизоре", style = MaterialTheme.typography.headlineSmall, color = C.Text, textAlign = TextAlign.Center)
+        Text("Подтвердите на телевизоре", style = MaterialTheme.typography.headlineSmall, color = C.Text)
         Spacer(Modifier.height(10.dp))
         Text(
-          "Появится окно «Разрешить отладку?». Отметьте «Всегда разрешать» и нажмите «ОК» пультом — тогда в следующий раз спрашивать не будет.",
+          "Появится окно «Разрешить отладку?». Отметьте «Всегда разрешать» и нажмите «ОК» пультом: тогда в следующий раз спрашивать не будет.",
           style = MaterialTheme.typography.bodyLarge,
           color = C.TextDim,
-          textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(24.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-          CircularProgressIndicator(Modifier.size(22.dp), color = C.Teal, strokeWidth = 2.5.dp)
+          CircularProgressIndicator(Modifier.size(20.dp), color = C.Accent, strokeWidth = 2.dp)
           Spacer(Modifier.width(12.dp))
           Text("Подключаюсь к ${vm.connectTarget}", style = MaterialTheme.typography.bodyMedium, color = C.TextDim)
         }
-        Spacer(Modifier.height(8.dp))
-        Text("Жду подтверждения до ${TvConnection.CONFIRM_SECONDS} секунд", style = MaterialTheme.typography.bodySmall, color = C.TextMuted)
+        Spacer(Modifier.height(6.dp))
+        Text("Жду подтверждения до ${TvConnection.CONFIRM_SECONDS} секунд", style = MaterialTheme.typography.bodySmall, color = C.TextMuted, modifier = Modifier.padding(start = 32.dp))
       } else {
         Text("Не получилось", style = MaterialTheme.typography.headlineSmall, color = C.Text)
         Spacer(Modifier.height(12.dp))
-        Hint(error, color = C.Fail)
+        Hint(error, Icons.Rounded.WarningAmber, C.Fail)
       }
     }
-    if (error != null) {
-      Row(Modifier.padding(20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        GhostButton("Назад", { vm.back() }, Modifier.weight(1f))
-        GradientButton("Ещё раз", { vm.retryConnect() }, Modifier.weight(1f), Icons.Rounded.Refresh)
+    BottomActions {
+      if (error != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          SecondaryButton("Назад", { vm.back() }, Modifier.weight(1f))
+          PrimaryButton("Ещё раз", { vm.retryConnect() }, Modifier.weight(1f), Icons.Rounded.Refresh)
+        }
+      } else {
+        SecondaryButton("Отмена", { vm.back() }, Modifier.fillMaxWidth())
       }
-    } else {
-      GhostButton("Отмена", { vm.back() }, Modifier.fillMaxWidth().padding(20.dp))
     }
   }
 }

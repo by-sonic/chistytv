@@ -2,20 +2,35 @@ package ru.bysonic.chistytv.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import ru.bysonic.chistytv.R
 
+/** Golos Text (OFL): хорошо нарисованная кириллица, начертания вырезаны из вариативного шрифта */
+val Golos = FontFamily(
+  Font(R.font.golos_regular, FontWeight.Normal),
+  Font(R.font.golos_medium, FontWeight.Medium),
+  Font(R.font.golos_semibold, FontWeight.SemiBold),
+  Font(R.font.golos_bold, FontWeight.Bold),
+)
+
+private fun s(size: Int, line: Int, weight: FontWeight = FontWeight.Normal, tracking: Double = 0.0) =
+  TextStyle(fontFamily = Golos, fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = tracking.em)
+
+/** Шкала: 13 / 15 / 17 / 20 / 26 / 32. Соседние уровни различаются и размером, и весом */
 val AppTypography = Typography(
-  displaySmall = TextStyle(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = (-0.02).em),
-  headlineSmall = TextStyle(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.01).em),
-  titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
-  titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold),
-  titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-  bodyLarge = TextStyle(fontSize = 16.sp, lineHeight = 24.sp),
-  bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 21.sp),
-  bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 17.sp),
-  labelLarge = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-  labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-  labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.04.em),
+  displaySmall = s(32, 38, FontWeight.Bold, -0.02),
+  headlineSmall = s(26, 32, FontWeight.Bold, -0.015),
+  titleLarge = s(20, 26, FontWeight.SemiBold, -0.01),
+  titleMedium = s(17, 23, FontWeight.SemiBold),
+  titleSmall = s(15, 21, FontWeight.SemiBold),
+  bodyLarge = s(17, 26),
+  bodyMedium = s(15, 22),
+  bodySmall = s(13, 19),
+  labelLarge = s(16, 20, FontWeight.SemiBold),
+  labelMedium = s(13, 17, FontWeight.Medium),
+  labelSmall = s(12, 16, FontWeight.Medium),
 )

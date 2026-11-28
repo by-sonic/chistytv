@@ -34,6 +34,11 @@
   https://www.happ.su/main/dev-docs/android-tv-api.md
 - CleanYourTV Launcher 3.6 для Android TV 8 и новее собран из [тега v3.6.0](https://github.com/Gathin23/cleanyourtv/tree/f63a1ebcdcd63aae1ec1b6f62aa4d2a6858c116b/launcher) задачей `:app:assembleRelease` и подписан локально. SHA-256 файла `data/CleanYourTV-Launcher-3.6.apk` — `2711f35b112a9f645c97e5a857f2c5e366c775a43354f1b8667d2aa2ad186318`. [Лицензии приложения, шрифта и изображений](../data/licenses/CleanYourTV).
 - LTvLauncher для более старых телевизоров — https://github.com/leanbitlab-org/LtvLauncher
+- LeanKey Keyboard (MIT) — https://github.com/yuliskov/LeanKeyboard , пакет `org.liskovsoft.androidtv.rukeyboard`, SHA-256 сертификата автора `955ef7b51f8fb9e4036678471a9edea0bbb3bb9b02753f796d9d6bf19dc2002d`
+- Gboard для Android TV — только Google Play; ЧистыйТВ ставит файл, который человек скачал сам с
+  https://www.apkmirror.com/apk/google-inc/gboard-the-google-keyboard-android-tv/ , и проверяет пакет
+  `com.google.android.inputmethod.latin` и подпись Google (SHA-256 `1975b2f1…fa00`, сверено с Gboard и GmsCore из образа Android TV 9)
+- Шрифт приложения Golos Text (OFL) — https://github.com/googlefonts/golos-text , [лицензия](../data/licenses/GolosText/OFL.txt)
 - Google platform-tools — https://developer.android.com/tools/releases/platform-tools
 - Онлайн-кинотеатры — карточки приложений в RuStore TV и Google Play
 

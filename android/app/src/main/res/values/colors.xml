@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="bg">#FF0A0E1A</color>
-    <color name="brand_violet">#FF7C5CFF</color>
-    <color name="brand_teal">#FF2DD4BF</color>
+    <color name="bg">#FFF3F2EE</color>
+    <color name="accent">#FF1A6A4B</color>
 </resources>
