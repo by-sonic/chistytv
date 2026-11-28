@@ -25,6 +25,17 @@ class FakeTv(
   val commands = mutableListOf<String>()
   val pushed = mutableListOf<String>()
   var home = ""
+  /** Клавиатура по умолчанию и службы клавиатур по пакетам */
+  var ime = "ru.yandex.androidkeyboard.tv/com.android.inputmethod.latin.LatinIME"
+  val imes = mutableMapOf(
+    "ru.yandex.androidkeyboard.tv" to "ru.yandex.androidkeyboard.tv/com.android.inputmethod.latin.LatinIME",
+    TvSession.LEANKEY_PACKAGE to "${TvSession.LEANKEY_PACKAGE}/com.liskovsoft.leankeyboard.ime.LeanbackImeService",
+    TvSession.GBOARD_PACKAGE to "${TvSession.GBOARD_PACKAGE}/com.android.inputmethod.latin.LatinIME",
+  )
+  /** Прошивка не даёт сменить клавиатуру через ime set */
+  var refuseIme = false
+  /** Какой пакет появится после pm install */
+  var nextInstall = "com.installed.by.test"
   var dnsMode = "opportunistic"
   var dnsSpec = "null"
   /** Файлы в /data/local/tmp — для журнала ЧистогоТВ на самом телевизоре */
@@ -123,7 +134,7 @@ class FakeTv(
         "\tat android.util.ExceptionUtils.wrap(ExceptionUtils.java:34)\n\tat com.android.server.pm.PackageInstallerService.createSession(PackageInstallerService.java:536)"
     }
     if (c.startsWith("pm install -r ")) {
-      if ("com.installed.by.test" !in installed) installed += "com.installed.by.test"
+      if (nextInstall !in installed) installed += nextInstall
       return "Success"
     }
     Regex("^cmd package resolve-activity .*-p (\\S+)").find(c)?.let {
@@ -145,6 +156,16 @@ class FakeTv(
     if (c.startsWith("am start ")) {
       started += c
       return "Starting: Intent { act=android.intent.action.VIEW }"
+    }
+    // Клавиатуры: у каждого установленного пакета-клавиатуры своя служба, как в «ime list -a -s»
+    if (c == "settings get secure default_input_method") return ime
+    if (c == "ime list -a -s") return imes.filterKeys { it in installed }.values.joinToString("\n")
+    Regex("^ime enable '([^']+)'$").find(c)?.let { return "Input method ${it.groupValues[1]}: now enabled" }
+    Regex("^ime set '([^']+)'$").find(c)?.let {
+      val id = it.groupValues[1]
+      if (refuseIme || id !in imes.filterKeys { p -> p in installed }.values) return "Unknown input method $id cannot be selected for user #0"
+      ime = id
+      return "Input method $id selected for user #0"
     }
     if (c.startsWith("settings list")) return "a=1"
     if (c.startsWith("settings get global private_dns_mode")) return dnsMode

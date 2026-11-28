@@ -4,6 +4,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -31,6 +33,9 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Send
@@ -63,6 +68,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import ru.bysonic.chistytv.MainViewModel
 import ru.bysonic.chistytv.Screen
+import ru.bysonic.chistytv.core.ApkSources
 import ru.bysonic.chistytv.core.PackageEntry
 import ru.bysonic.chistytv.core.TvSession
 import ru.bysonic.chistytv.ui.theme.Accent
@@ -339,6 +345,86 @@ fun DnsScreen(vm: MainViewModel) {
   }
 }
 
+// ─── Клавиатура ─────────────────────────────────────────────────────────
+
+/** Понятное имя клавиатуры по её id «пакет/служба» */
+fun keyboardName(id: String): String = when (id.substringBefore('/')) {
+  TvSession.GBOARD_PACKAGE -> "Gboard"
+  TvSession.LEANKEY_PACKAGE -> "LeanKey"
+  "ru.yandex.androidkeyboard.tv" -> "Клавиатура Яндекса"
+  "" -> "—"
+  else -> id.substringBefore('/')
+}
+
+@Composable
+fun KeyboardScreen(vm: MainViewModel) {
+  val s = vm.session ?: return
+  @Suppress("UNUSED_VARIABLE") val tick = vm.info // перерисовать, когда обновятся сведения о ТВ
+  val context = LocalContext.current
+  val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.installGboard(uri) }
+  val now = vm.keyboardNow
+  val onGboard = now.startsWith("${TvSession.GBOARD_PACKAGE}/")
+  val onLeanKey = now.startsWith("${TvSession.LEANKEY_PACKAGE}/")
+  ActionScaffold("Клавиатура", vm) {
+    Header(
+      Icons.Rounded.Keyboard, Accent.Keyboard, "Клавиатура",
+      "Поставлю клавиатуру, в которой хорошо видно выбранную кнопку, с русской раскладкой, и сделаю её основной. Штатная не удаляется и не отключается: вернуть её можно в «Вернуть как было».",
+    )
+    if (now.isNotEmpty()) {
+      Text("Сейчас: ${keyboardName(now)}", style = MaterialTheme.typography.titleSmall, color = C.TextDim)
+      Spacer(Modifier.height(12.dp))
+    }
+
+    StepCard(
+      1, "Gboard от Google",
+      when {
+        onGboard -> "Включена"
+        s.gboardInstalled -> "Есть на телевизоре"
+        else -> "Скачайте APK — проверю подпись Google"
+      },
+      onGboard,
+      if (onGboard) null else {
+        {
+          if (s.gboardInstalled) {
+            GradientButton("Включить Gboard", { vm.installGboard(null) }, Modifier.fillMaxWidth(), Icons.Rounded.Keyboard, enabled = !vm.busy, loading = vm.busy)
+          } else {
+            Text(
+              "Лучшая клавиатура для ТВ, но для телевизоров без Google её нет ни в одном магазине. Откройте APKMirror, выберите последнюю версию «Gboard (Android TV)», вариант APK (не BUNDLE) для ${ApkSources.abi(s.info)}, скачайте на телефон и выберите файл здесь.",
+              style = MaterialTheme.typography.bodySmall, color = C.TextDim,
+            )
+            Spacer(Modifier.height(10.dp))
+            GhostButton("Открыть APKMirror", {
+              context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TvSession.GBOARD_URL)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }, Modifier.fillMaxWidth(), Icons.Rounded.OpenInNew)
+            Spacer(Modifier.height(8.dp))
+            GradientButton("Выбрать скачанный APK", {
+              pick.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream"))
+            }, Modifier.fillMaxWidth(), Icons.Rounded.FolderOpen, enabled = !vm.busy, loading = vm.busy)
+          }
+        }
+      },
+    )
+    Spacer(Modifier.height(12.dp))
+    StepCard(
+      2, "LeanKey", if (onLeanKey) "Включена" else if (s.leanKeyInstalled) "Установлена" else "Если Gboard не подходит",
+      onLeanKey,
+      if (onLeanKey) null else {
+        {
+          Text(
+            "Открытая клавиатура для ТВ от автора SmartTube. Работает без сервисов Google, ставится сразу; подпись автора проверяю.",
+            style = MaterialTheme.typography.bodySmall, color = C.TextDim,
+          )
+          Spacer(Modifier.height(10.dp))
+          GhostButton(if (s.leanKeyInstalled) "Включить LeanKey" else "Установить LeanKey", { vm.installLeanKey() }, Modifier.fillMaxWidth(), Icons.Rounded.Download, enabled = !vm.busy)
+        }
+      },
+    )
+    Spacer(Modifier.height(16.dp))
+    LogPanel(vm.log, vm.busy)
+    Spacer(Modifier.height(16.dp))
+  }
+}
+
 // ─── Откат ──────────────────────────────────────────────────────────────
 
 @Composable
@@ -346,7 +432,7 @@ fun RestoreScreen(vm: MainViewModel) {
   val r = vm.restoreResult
   ActionScaffold("Вернуть как было", vm, bottom = {
     if (r != null) GradientButton("Готово", { vm.back() }, Modifier.fillMaxWidth(), Icons.Rounded.CheckCircle)
-    else GradientButton("Включить всё обратно", { vm.runRestore() }, Modifier.fillMaxWidth(), Icons.Rounded.Replay, enabled = (vm.journal.isNotEmpty() || vm.ourHome) && !vm.busy, loading = vm.busy)
+    else GradientButton("Включить всё обратно", { vm.runRestore() }, Modifier.fillMaxWidth(), Icons.Rounded.Replay, enabled = (vm.journal.isNotEmpty() || vm.ourHome || vm.ourKeyboard) && !vm.busy, loading = vm.busy)
   }) {
     Header(Icons.Rounded.Replay, Accent.Restore, "Вернуть как было", "Включу всё, что отключал ЧистыйТВ — с этого телефона, с другого или скриптом с компьютера: журнал хранится и на самом телевизоре.")
     if (r == null && !vm.busy) {
@@ -354,7 +440,11 @@ fun RestoreScreen(vm: MainViewModel) {
         Hint("Кнопка «Домой» открывает главный экран ЧистогоТВ. Верну штатный, а новый останется в списке приложений.")
         Spacer(Modifier.height(10.dp))
       }
-      if (vm.journal.isEmpty()) { if (!vm.ourHome) Hint("ЧистыйТВ на этом телевизоре ещё ничего не отключал.") }
+      if (vm.ourKeyboard) {
+        Hint("Клавиатуру по умолчанию менял ЧистыйТВ. Верну прежнюю, а новая останется установленной.")
+        Spacer(Modifier.height(10.dp))
+      }
+      if (vm.journal.isEmpty()) { if (!vm.ourHome && !vm.ourKeyboard) Hint("ЧистыйТВ на этом телевизоре ещё ничего не отключал.") }
       else {
         SectionTitle("Отключено ЧистымТВ (${vm.journal.size})")
         GlassCard(Modifier.fillMaxWidth()) {

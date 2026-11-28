@@ -13,13 +13,14 @@
 [CmdletBinding()]
 param(
   [string]$TvIp,
-  [ValidateSet('menu', 'clean', 'restore', 'youtube', 'launcher', 'dns', 'info', 'report')]
+  [ValidateSet('menu', 'clean', 'restore', 'youtube', 'launcher', 'keyboard', 'dns', 'info', 'report')]
   [string]$Action = 'menu',
   [string]$Subscription,
   [switch]$Yes,
   [string]$AdbPath,
   [string]$DataPath,
-  [string]$WorkDir
+  [string]$WorkDir,
+  [string]$GboardApk
 )
 
 $chistytvArgs = @{}

@@ -147,6 +147,44 @@ class RealTvTest {
     assertEquals(text, TvSession.HappResult.Sent, s.sendHappSubscription("https://example.com/sub/chistytv-test"))
   }
 
+  /** LeanKey с GitHub ставится и включается настоящим ime set, «Вернуть как было» отдаёт клавиатуру обратно */
+  @Test
+  fun `клавиатура LeanKey и откат`() {
+    val s = session()
+    assumeTrue("только на эмуляторе", s.adb.shell("getprop ro.kernel.qemu") == "1")
+    val stock = s.currentKeyboard()
+    try {
+      assertEquals(text, TvSession.KeyboardResult.SWITCHED, s.installLeanKey())
+      assertTrue(text, s.currentKeyboard().startsWith("${TvSession.LEANKEY_PACKAGE}/"))
+      assertTrue(s.ourKeyboardIsDefault())
+      assertEquals(text, true, s.restore().keyboard)
+      assertEquals(stock, s.currentKeyboard())
+    } finally {
+      s.adb.shell("pm uninstall ${TvSession.LEANKEY_PACKAGE}")
+      s.adb.shell("ime set '$stock'")
+      s.adb.shell("rm -f ${TvStore.TV_KEYBOARD}")
+    }
+  }
+
+  /** Встроенный Gboard (эмулятор Android TV): включается без файла, поверх системного ничего не ставится */
+  @Test
+  fun `клавиатура встроенный Gboard`() {
+    val s = session()
+    assumeTrue("Gboard на этом ТВ нет", s.gboardInstalled)
+    val stock = s.currentKeyboard()
+    try {
+      // Сначала уводим клавиатуру на LeanKey, чтобы смена на Gboard была настоящей
+      assertEquals(text, TvSession.KeyboardResult.SWITCHED, s.installLeanKey())
+      assertEquals(text, TvSession.KeyboardResult.SWITCHED, s.installGboard(File("не нужен.apk")))
+      assertTrue(text, s.currentKeyboard().startsWith("${TvSession.GBOARD_PACKAGE}/"))
+      assertTrue(s.gboardInstalled)
+    } finally {
+      s.adb.shell("pm uninstall ${TvSession.LEANKEY_PACKAGE}")
+      s.adb.shell("ime set '$stock'")
+      s.adb.shell("rm -f ${TvStore.TV_KEYBOARD}")
+    }
+  }
+
   companion object {
     private val target: String? = System.getenv("CHISTYTV_IT_ADB")
     private val workDir: File by lazy { Files.createTempDirectory("chistytv-it").toFile() }

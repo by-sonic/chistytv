@@ -15,14 +15,15 @@
 [CmdletBinding()]
 param(
   [string]$TvIp,
-  [ValidateSet('menu', 'clean', 'restore', 'youtube', 'launcher', 'dns', 'info', 'report')]
+  [ValidateSet('menu', 'clean', 'restore', 'youtube', 'launcher', 'keyboard', 'dns', 'info', 'report')]
   [string]$Action = 'menu',
   [string]$Subscription,
   [switch]$Yes,
   [string]$AdbPath,
   [string]$DataPath,
   [string]$WorkDir,
-  [string]$LauncherApkPath
+  [string]$LauncherApkPath,
+  [string]$GboardApk
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,7 +31,7 @@ $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Script:Version = '0.2.12'
+$Script:Version = '0.2.13'
 $Script:Repo = 'by-sonic/chistytv'
 $Script:RawBase = "https://raw.githubusercontent.com/$($Script:Repo)/main"
 $Script:Vpn = @{
@@ -540,9 +541,10 @@ function Invoke-Restore {
   if ($stockHome.Count) { Say "  Нашёл штатный главный экран, убранный не через ЧистыйТВ: $($stockHome -join ', ')" 'White' }
   $pkgs = @(@(Get-RestorePackages) + $stockHome | Select-Object -Unique)
   if (-not $pkgs.Count) {
-    # Мягкий способ «Нового главного экрана» ничего не отключает и в журнал не попадает
+    # Мягкий способ «Нового главного экрана» и смена клавиатуры ничего не отключают и в журнал не попадают
     $homeBack = Restore-StockHome
-    if ($null -eq $homeBack) { Warn "Для этого телевизора нет журнала ЧистогоТВ — ни здесь ($log), ни на самом ТВ." }
+    $keyboardBack = Restore-Keyboard
+    if ($null -eq $homeBack -and $null -eq $keyboardBack) { Warn "Для этого телевизора нет журнала ЧистогоТВ — ни здесь ($log), ни на самом ТВ." }
     return
   }
   $present = @((Sh 'pm list packages') -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() })
@@ -577,6 +579,7 @@ function Invoke-Restore {
   }
   # Штатный лаунчер уже включён выше — теперь можно отдать ему кнопку «Домой»
   Restore-StockHome | Out-Null
+  Restore-Keyboard | Out-Null
 }
 
 function Get-GitHubAsset([string]$Repo, [string[]]$Patterns) {
@@ -594,10 +597,11 @@ $Script:ApkPins = @{
   smarttube   = '109735aa24fe85e2e1623ebb3b1ecc4bf4263f4c6374e4411d646bfa2eda482a'
   happ        = '397e98abed03c5f263ffaf4e8a1043b2a59f538b99e75cf152fa05a7e8007d8d'
   ltvlauncher = 'df819e5940a514f3d2d5d19d852c18e4cbe2d1d636cb92011b8c101dac72aa9a'
+  leankey     = '955ef7b51f8fb9e4036678471a9edea0bbb3bb9b02753f796d9d6bf19dc2002d'
 }
 
 # Сертификаты из блока подписи APK (схемы v2 и v3)
-function Get-ApkCertHashes([string]$File) {
+function Get-ApkCertHashes([string]$File, [string]$Algorithm = 'SHA256') {
   $hashes = @()
   try {
     $b = [IO.File]::ReadAllBytes($File)
@@ -610,7 +614,7 @@ function Get-ApkCertHashes([string]$File) {
     if ([Text.Encoding]::ASCII.GetString($b, $cd - 16, 16) -ne 'APK Sig Block 42') { return @() }
     $size = [long][BitConverter]::ToUInt64($b, $cd - 24)
     $pos = $cd - $size - 8 + 8
-    $sha = [Security.Cryptography.SHA256]::Create()
+    $sha = [Security.Cryptography.HashAlgorithm]::Create($Algorithm)
     while ($pos -lt $cd - 24) {
       $len = [long][BitConverter]::ToUInt64($b, $pos)
       $id = [BitConverter]::ToUInt32($b, $pos + 8)
@@ -850,6 +854,196 @@ function Invoke-YouTube {
 
 # Находит ли ТВ адрес по имени. Строку «PING host (ip)» ping печатает только после того, как имя нашлось,
 # поэтому проверка не зависит от того, отвечает ли сервер на ping.
+# ─── Клавиатура: Gboard из файла или LeanKey ─────────────────────────────
+
+$Script:GboardPackage = 'com.google.android.inputmethod.latin'
+$Script:LeanKeyPackage = 'org.liskovsoft.androidtv.rukeyboard'
+$Script:GboardUrl = 'https://www.apkmirror.com/apk/google-inc/gboard-the-google-keyboard-android-tv/'
+$Script:TvKeyboardBefore = '/data/local/tmp/chistytv/keyboard-before.txt'
+$Script:ImeId = '^[\w.]+/[\w.$]+$'
+# Ключи Google, которыми подписан Gboard: SHA-256 ключа 58:E1:C4:13… сверен с Gboard и GmsCore из образа
+# Android TV, второй ключ APKMirror называет только по SHA-1. Те же значения — в android/core ApkSignature.kt.
+$Script:GoogleCerts = @('1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00')
+$Script:GoogleCertsSha1 = @('38918a453d07199354f8b19af05ec6562ced5788', '58e1c4133f7441ec3d2c270270a14802da47ba0e')
+$Script:KeyboardHint = 'Вручную: на ТВ Настройки → Устройство (или «Система») → Клавиатура / «Язык и ввод» → «Текущая клавиатура»'
+
+function Get-CurrentKeyboard { return "$(Sh 'settings get secure default_input_method')".Trim() }
+
+function Get-Keyboards {
+  return @((Sh 'ime list -a -s') -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match $Script:ImeId })
+}
+
+function Get-KeyboardBefore {
+  $v = "$(Sh "cat $($Script:TvKeyboardBefore) 2>/dev/null")".Trim()
+  if ($v -match $Script:ImeId) { return $v }
+  return $null
+}
+
+function Get-KeyboardName([string]$Id) {
+  $pkg = ($Id -split '/')[0]
+  if ($pkg -eq $Script:GboardPackage) { return 'Gboard' }
+  if ($pkg -eq $Script:LeanKeyPackage) { return 'LeanKey' }
+  if ($pkg -eq 'ru.yandex.androidkeyboard.tv') { return 'Клавиатура Яндекса' }
+  if (-not $pkg) { return '—' }
+  return $pkg
+}
+
+function Switch-Keyboard([string]$Pkg, [string]$Label) {
+  $id = Get-Keyboards | Where-Object { ($_ -split '/')[0] -eq $Pkg } | Select-Object -First 1
+  if (-not $id) { Fail "$Label установлен, но система не видит его как клавиатуру. Перезагрузите телевизор и попробуйте снова."; return $false }
+  $before = Get-CurrentKeyboard
+  # Запоминаем только самую первую, штатную: при переходе LeanKey → Gboard откат всё равно вернёт штатную
+  if (-not (Get-KeyboardBefore) -and $before -match $Script:ImeId -and $before -ne $id) {
+    Sh "mkdir -p /data/local/tmp/chistytv && echo '$before' > $($Script:TvKeyboardBefore)" | Out-Null
+  }
+  Sh "ime enable '$id'" | Out-Null
+  $out = Sh "ime set '$id'"
+  if ((Get-CurrentKeyboard) -ne $id) {
+    Warn "Прошивка не дала включить $Label`: $(Get-ShortError $out)"
+    Say "  $($Script:KeyboardHint) → $Label." 'White'
+    return $false
+  }
+  Ok "Клавиатура по умолчанию — $Label. Откройте поиск на телевизоре и проверьте."
+  Say '  Прежнюю клавиатуру вернёт «Вернуть как было». Сама она не удаляется и не отключается.' 'DarkGray'
+  return $true
+}
+
+# Вернуть клавиатуру, которая была до ЧистогоТВ. $null — менять было нечего.
+function Restore-Keyboard {
+  $before = Get-KeyboardBefore
+  if (-not $before) { return $null }
+  if ((Get-CurrentKeyboard) -eq $before) { Sh "rm -f $($Script:TvKeyboardBefore)" | Out-Null; return $null }
+  if ((Get-Keyboards) -notcontains $before) {
+    Warn "Прежней клавиатуры ($before) на телевизоре больше нет — оставляю текущую."
+    Sh "rm -f $($Script:TvKeyboardBefore)" | Out-Null
+    return $false
+  }
+  Sh "ime enable '$before'" | Out-Null
+  $out = Sh "ime set '$before'"
+  if ((Get-CurrentKeyboard) -ne $before) {
+    Warn "Не удалось вернуть прежнюю клавиатуру: $(Get-ShortError $out)"
+    Say "  $($Script:KeyboardHint)." 'White'
+    return $false
+  }
+  Sh "rm -f $($Script:TvKeyboardBefore)" | Out-Null
+  Ok "Клавиатура снова прежняя ($(($before -split '/')[0]))."
+  return $true
+}
+
+# Старая схема подписи v1 (файлы .RSA в META-INF): у части сборок Google нет блока v2/v3
+function Get-ApkV1Certs([string]$File) {
+  $certs = New-Object Collections.ArrayList
+  try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Add-Type -AssemblyName System.Security
+    $zip = [IO.Compression.ZipFile]::OpenRead($File)
+    try {
+      foreach ($e in @($zip.Entries | Where-Object { $_.FullName -match '^META-INF/[^/]+\.(RSA|DSA|EC)$' })) {
+        $ms = New-Object IO.MemoryStream
+        $s = $e.Open(); try { $s.CopyTo($ms) } finally { $s.Dispose() }
+        $cms = New-Object Security.Cryptography.Pkcs.SignedCms
+        $cms.Decode($ms.ToArray())
+        foreach ($c in $cms.Certificates) { [void]$certs.Add($c.RawData) }
+      }
+    } finally { $zip.Dispose() }
+  } catch { }
+  return , $certs
+}
+
+# Gboard человек скачивает сам, поэтому до установки проверяем: обычный APK (не BUNDLE), пакет Gboard, подписан Google.
+# $null — всё в порядке, иначе — что сказать человеку.
+function Test-GboardApk([string]$File) {
+  $name = Split-Path $File -Leaf
+  try {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($File)
+  } catch { return "$name`: это не APK. На APKMirror скачайте вариант с пометкой APK." }
+  try {
+    $manifest = $zip.GetEntry('AndroidManifest.xml')
+    if (-not $manifest) {
+      if (@($zip.Entries | Where-Object { $_.FullName -like '*.apk' }).Count) { return "$name`: это сборка из нескольких файлов (BUNDLE). На APKMirror выберите вариант с пометкой APK." }
+      return "$name`: это не APK."
+    }
+    $ms = New-Object IO.MemoryStream
+    $s = $manifest.Open(); try { $s.CopyTo($ms) } finally { $s.Dispose() }
+    $bytes = $ms.ToArray()
+  } finally { $zip.Dispose() }
+  # Строки бинарного манифеста — в UTF-16 или UTF-8; ищем имя пакета в обеих
+  $u16 = [Text.Encoding]::Unicode.GetString($bytes)
+  $u8 = [Text.Encoding]::UTF8.GetString($bytes)
+  if (-not $u16.Contains($Script:GboardPackage) -and -not $u8.Contains($Script:GboardPackage)) {
+    return "$name`: это не Gboard. Нужен «Gboard - the Google Keyboard (Android TV)»."
+  }
+  $sha256 = @(Get-ApkCertHashes $File 'SHA256')
+  $sha1 = @(Get-ApkCertHashes $File 'SHA1')
+  foreach ($der in (Get-ApkV1Certs $File)) {
+    $sha256 += ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]$der)) -replace '-', '').ToLower()
+    $sha1 += ([BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([byte[]]$der)) -replace '-', '').ToLower()
+  }
+  $google = @($sha256 | Where-Object { $Script:GoogleCerts -contains $_ }).Count + @($sha1 | Where-Object { $Script:GoogleCertsSha1 -contains $_ }).Count
+  if (-not $google) { return "$name`: файл не подписан Google — не ставлю. Скачайте Gboard заново с APKMirror." }
+  return $null
+}
+
+# Скачанный с APKMirror Gboard: путь из -GboardApk или самый свежий подходящий файл в «Загрузках»
+function Find-GboardApk {
+  if ($GboardApk) { return $GboardApk }
+  $downloads = Join-Path $env:USERPROFILE 'Downloads'
+  $f = Get-ChildItem $downloads -Filter '*.apk' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'gboard|inputmethod\.latin' } |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($f) { return $f.FullName }
+  return $null
+}
+
+function Invoke-Keyboard {
+  Title 'Клавиатура'
+  Say '  Поставлю клавиатуру, в которой хорошо видно выбранную кнопку, с русской раскладкой, и сделаю её основной.' 'White'
+  Say '  Штатная не удаляется и не отключается: вернуть её можно в «Вернуть как было».' 'DarkGray'
+  Say "  Сейчас: $(Get-KeyboardName (Get-CurrentKeyboard))" 'DarkGray'
+
+  # Gboard уже в прошивке (Google TV): только включаем. Поверх системного не ставим — на Android 9 неудачное
+  # обновление системной клавиатуры убирает её до перезагрузки (проверено на эмуляторе Android TV 9).
+  if ($Script:Info.Installed -contains $Script:GboardPackage) {
+    if ((Get-CurrentKeyboard) -like "$($Script:GboardPackage)/*") {
+      Ok 'Gboard уже основная клавиатура.'
+      if (-not (Confirm 'Поставить вместо него LeanKey?' $false)) { return }
+    } elseif (Confirm 'Gboard уже есть на телевизоре. Включить его?') { Switch-Keyboard $Script:GboardPackage 'Gboard' | Out-Null; return }
+  } else {
+    $file = Find-GboardApk
+    if ($file -and -not (Test-Path -LiteralPath $file)) { Fail "Нет такого файла: $file" }
+    elseif ($file) {
+      Say "  Нашёл Gboard: $file" 'White'
+      $problem = Test-GboardApk $file
+      if ($problem) { Fail $problem }
+      elseif (Confirm 'Файл проверен: Gboard, подписан Google. Установить и включить?') {
+        if (Install-Apk $file 'Gboard') {
+          $Script:Info = Get-TvInfo
+          Switch-Keyboard $Script:GboardPackage 'Gboard' | Out-Null
+        }
+        return
+      }
+    } else {
+      Say ''
+      Say '  Gboard от Google — лучшая клавиатура для ТВ, но для телевизоров без Google её нет ни в одном магазине.' 'White'
+      Say "  Откройте $($Script:GboardUrl)" 'White'
+      Say "  выберите последнюю версию «Gboard (Android TV)», вариант APK (не BUNDLE) для $(Get-Abi), скачайте в «Загрузки»" 'DarkGray'
+      Say '  и запустите этот пункт снова: файл найду и проверю подпись Google сам.' 'DarkGray'
+    }
+  }
+
+  Say ''
+  Say '  LeanKey — открытая клавиатура для ТВ от автора SmartTube. Работает без сервисов Google, ставится сразу.' 'White'
+  if ($Script:Info.Installed -contains $Script:LeanKeyPackage) {
+    if (Confirm 'LeanKey уже установлен. Включить его?') { Switch-Keyboard $Script:LeanKeyPackage 'LeanKey' | Out-Null }
+  } elseif (Confirm 'Установить LeanKey (с официального GitHub)?') {
+    $apk = Get-Apk 'leankey' { Get-GitHubAsset 'yuliskov/LeanKeyboard' @('\.apk$') }
+    if (Install-Apk $apk 'LeanKey') {
+      $Script:Info = Get-TvInfo
+      Switch-Keyboard $Script:LeanKeyPackage 'LeanKey' | Out-Null
+    }
+  }
+}
+
 function Test-TvResolves([string]$Name) {
   $out = "$(Sh "ping -c 1 -W 2 $Name 2>&1")"
   return ($out -match 'PING \S+ \(\d')
@@ -1238,6 +1432,7 @@ function Show-Menu {
     Say '  4. Блокировка рекламы через DNS'
     Say '  5. Вернуть как было'
     Say '  6. Отчёт о телевизоре (что-то не получилось? соберёт данные для разработчика)'
+    Say '  7. Клавиатура: Gboard или LeanKey вместо штатной'
     Say '  0. Выход'
     switch (Ask 'Пункт' '1') {
       '1' { Invoke-Clean }
@@ -1246,6 +1441,7 @@ function Show-Menu {
       '4' { Invoke-Dns }
       '5' { Invoke-Restore }
       '6' { Invoke-Report }
+      '7' { Invoke-Keyboard }
       '0' { return }
       default { Warn 'Нет такого пункта' }
     }
@@ -1278,6 +1474,7 @@ function Main {
     'restore' { Invoke-Restore }
     'youtube' { Invoke-YouTube }
     'launcher' { Invoke-Launcher }
+    'keyboard' { Invoke-Keyboard }
     'dns' { Invoke-Dns }
     'report' { Invoke-Report }
     'info' { }

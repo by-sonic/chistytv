@@ -101,8 +101,14 @@ class TvSession(
     return CleanResult(backup, r, hint)
   }
 
-  /** home: null — главный экран менять не пришлось, true — вернули штатный, false — не вышло */
-  data class RestoreResult(val restored: List<String>, val failed: List<String>, val hadJournal: Boolean, val home: Boolean? = null)
+  /** home и keyboard: null — менять не пришлось, true — вернули штатное, false — не вышло */
+  data class RestoreResult(
+    val restored: List<String>,
+    val failed: List<String>,
+    val hadJournal: Boolean,
+    val home: Boolean? = null,
+    val keyboard: Boolean? = null,
+  )
 
   /**
    * Штатный лаунчер, удалённый или отключённый мимо ЧистогоТВ (вручную, ассистентом): в журнале его нет.
@@ -123,10 +129,11 @@ class TvSession(
     if (home.isNotEmpty()) out.info("Нашёл штатный главный экран, убранный не через ЧистыйТВ: ${home.joinToString(", ")}")
     val pkgs = (store.recorded() + home).distinct()
     if (pkgs.isEmpty()) {
-      // Мягкий способ «Нового главного экрана» ничего не отключает и в журнал не попадает
+      // Мягкий способ «Нового главного экрана» и смена клавиатуры ничего не отключают и в журнал не попадают
       val homeBack = restoreStockHome()
-      if (homeBack == null) out.warn("Для этого телевизора нет журнала ЧистогоТВ — возвращать нечего.")
-      return RestoreResult(emptyList(), emptyList(), false, homeBack)
+      val keyboardBack = restoreKeyboard()
+      if (homeBack == null && keyboardBack == null) out.warn("Для этого телевизора нет журнала ЧистогоТВ — возвращать нечего.")
+      return RestoreResult(emptyList(), emptyList(), false, homeBack, keyboardBack)
     }
     val present = TvInfo.parsePackages(adb.shell("pm list packages"))
     val answers = pkgs.associateWith { p ->
@@ -155,7 +162,7 @@ class TvSession(
       out.warn("Не включилось: ${bad.joinToString(", ")}. Они остались в журнале — перезагрузите телевизор и нажмите «Вернуть как было» ещё раз.")
     }
     // Штатный лаунчер уже включён выше — теперь можно отдать ему кнопку «Домой»
-    return RestoreResult(ok, bad, true, restoreStockHome())
+    return RestoreResult(ok, bad, true, restoreStockHome(), restoreKeyboard())
   }
 
   private fun homeComponents(command: String): List<String> = adb.shell(command).lines().map { it.trim() }
@@ -254,6 +261,8 @@ class TvSession(
     }
     if (r.contains("VERIFICATION_FAILURE")) out.hint("Прошивка запрещает установку сторонних приложений по ADB.")
     if (r.contains("NO_MATCHING_ABIS")) out.hint("У $label нет сборки под процессор этого телевизора (${info.abiList}).")
+    if (r.contains("OLDER_SDK")) out.hint("Эта версия $label не поддерживает Android ${info.android}: нужна версия постарше.")
+    if (r.contains("VERSION_DOWNGRADE")) out.hint("На телевизоре уже стоит более новая версия $label.")
     return false
   }
 
@@ -431,6 +440,108 @@ class TvSession(
     if (was != null) out.ok("AdGuard DNS выключен, вернул как было: ${was.title}")
     else out.ok("Частный DNS выключен")
   }
+
+  // ─── Клавиатура: Gboard из файла или LeanKey ────────────────────────
+
+  /** Клавиатура по умолчанию: «пакет/служба» */
+  fun currentKeyboard(): String = adb.shell("settings get secure default_input_method").trim()
+
+  /** Все клавиатуры на ТВ, включая выключенные */
+  private fun keyboards(): List<String> = adb.shell("ime list -a -s").lines().map { it.trim() }.filter { IME_ID.matches(it) }
+
+  /** Клавиатуру по умолчанию поменял ЧистыйТВ: прежняя записана на телевизоре и сейчас не она */
+  fun ourKeyboardIsDefault(): Boolean = store.keyboardBefore()?.let { it != currentKeyboard() } ?: false
+
+  val gboardInstalled: Boolean get() = GBOARD_PACKAGE in info.installed
+  val leanKeyInstalled: Boolean get() = LEANKEY_PACKAGE in info.installed
+
+  enum class KeyboardResult { SWITCHED, NOT_SWITCHED, NOT_INSTALLED, BAD_FILE }
+
+  /** LeanKey — открытая клавиатура для ТВ от автора SmartTube, с русской раскладкой; не нужны сервисы Google */
+  fun installLeanKey(): KeyboardResult {
+    if (!leanKeyInstalled) {
+      val apk = apks.get("leankey", out) { ApkSources.leanKey(net) }
+      val installed = installApk(apk, "LeanKey")
+      refresh()
+      if (!installed) return KeyboardResult.NOT_INSTALLED
+    }
+    return switchKeyboard(LEANKEY_PACKAGE, "LeanKey")
+  }
+
+  /**
+   * Gboard. Его APK есть только в Google Play, поэтому файл человек скачивает сам (APKMirror),
+   * а мы до установки проверяем, что это именно Gboard и подписан Google. Уже стоит (Google TV) — просто включаем.
+   */
+  fun installGboard(file: File?): KeyboardResult {
+    if (gboardInstalled) {
+      // Поверх встроенного в прошивку Gboard не ставим: на Android 9 неудачное обновление системной
+      // клавиатуры убирает её до перезагрузки (проверено на эмуляторе Android TV 9). Просто включаем.
+      if (file != null) out.info("Gboard уже есть на телевизоре — включаю его, файл не нужен.")
+    } else if (file != null) {
+      val problem = ApkSignature.gboardProblem(file)
+      if (problem != null) {
+        out.fail(problem)
+        return KeyboardResult.BAD_FILE
+      }
+      out.ok("Файл проверен: Gboard, подписан Google.")
+      val installed = installApk(file, "Gboard")
+      refresh()
+      if (!installed) return KeyboardResult.NOT_INSTALLED
+    } else {
+      out.fail("Gboard на телевизоре нет — выберите скачанный APK.")
+      return KeyboardResult.NOT_INSTALLED
+    }
+    return switchKeyboard(GBOARD_PACKAGE, "Gboard")
+  }
+
+  private fun switchKeyboard(pkg: String, label: String): KeyboardResult {
+    val id = keyboards().firstOrNull { it.substringBefore('/') == pkg }
+    if (id == null) {
+      out.fail("$label установлен, но система не видит его как клавиатуру. Перезагрузите телевизор и попробуйте снова.")
+      return KeyboardResult.NOT_SWITCHED
+    }
+    val before = currentKeyboard()
+    // Запоминаем только самую первую, штатную: при переходе LeanKey → Gboard откат всё равно вернёт штатную
+    if (store.keyboardBefore() == null && IME_ID.matches(before) && before != id) store.saveKeyboardBefore(before)
+    adb.shell("ime enable '$id'")
+    val r = adb.shell("ime set '$id'")
+    if (currentKeyboard() != id) {
+      out.warn("Прошивка не дала включить $label: ${shortError(r)}")
+      out.hint(keyboardHint(label))
+      return KeyboardResult.NOT_SWITCHED
+    }
+    out.ok("Клавиатура по умолчанию — $label. Откройте поиск на телевизоре и проверьте.")
+    out.hint("Прежнюю клавиатуру вернёт «Вернуть как было». Сама она не удаляется и не отключается.")
+    return KeyboardResult.SWITCHED
+  }
+
+  /** Вернуть клавиатуру, которая была до ЧистогоТВ. null — менять было нечего. */
+  fun restoreKeyboard(): Boolean? {
+    val store = store
+    val before = store.keyboardBefore() ?: return null
+    if (currentKeyboard() == before) {
+      store.clearKeyboardBefore()
+      return null
+    }
+    if (before !in keyboards()) {
+      out.warn("Прежней клавиатуры ($before) на телевизоре больше нет — оставляю текущую.")
+      store.clearKeyboardBefore()
+      return false
+    }
+    adb.shell("ime enable '$before'")
+    val r = adb.shell("ime set '$before'")
+    if (currentKeyboard() != before) {
+      out.warn("Не удалось вернуть прежнюю клавиатуру: ${shortError(r)}")
+      out.hint(keyboardHint("прежнюю клавиатуру"))
+      return false
+    }
+    store.clearKeyboardBefore()
+    out.ok("Клавиатура снова прежняя (${before.substringBefore('/')}).")
+    return true
+  }
+
+  private fun keyboardHint(label: String) =
+    "Вручную: на ТВ Настройки → Устройство (или «Система») → Клавиатура / «Язык и ввод» → «Текущая клавиатура» → $label."
 
   // ─── Отчёт ──────────────────────────────────────────────────────────
 
@@ -627,6 +738,12 @@ class TvSession(
     /** Пакеты SmartTube: новые (после смены ключа в конце 2025) и старые */
     val SMARTTUBE_PACKAGES = listOf("org.smarttube.stable", "org.smarttube.beta", "app.smarttube.fdroid", "com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta")
     const val HAPP_PACKAGE = "su.happ.proxyutility"
+    const val GBOARD_PACKAGE = "com.google.android.inputmethod.latin"
+    const val LEANKEY_PACKAGE = "org.liskovsoft.androidtv.rukeyboard"
+    /** Страница Gboard для Android TV на APKMirror: в Google Play для ТВ без Google его не взять */
+    const val GBOARD_URL = "https://www.apkmirror.com/apk/google-inc/gboard-the-google-keyboard-android-tv/"
+    /** Id клавиатуры: пакет/служба. Без кавычек и пробелов — подставляем в shell в одинарных кавычках */
+    val IME_ID = Regex("^[\\w.]+/[\\w.$]+$")
     const val LAUNCHER_PACKAGE = "com.gathin.tvhome"
     const val LEGACY_LAUNCHER_PACKAGE = "com.leanbitlab.ltvL"
     private val KNOWN_LAUNCHERS = setOf(LAUNCHER_PACKAGE, LEGACY_LAUNCHER_PACKAGE)

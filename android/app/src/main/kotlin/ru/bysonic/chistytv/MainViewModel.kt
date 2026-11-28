@@ -37,7 +37,7 @@ import java.io.IOException
 
 private const val TAG = "ChistyTV"
 
-enum class Screen { Start, Search, Pair, Connecting, Home, Clean, YouTube, Launcher, Dns, Restore, Report }
+enum class Screen { Start, Search, Pair, Connecting, Home, Clean, YouTube, Launcher, Keyboard, Dns, Restore, Report }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
   private val ctx: Context get() = getApplication()
@@ -355,11 +355,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
   /** «Домой» открывает лаунчер ЧистогоТВ — откат вернёт штатный, даже если журнал пуст */
   var ourHome by mutableStateOf(false)
     private set
+  /** Клавиатуру поменял ЧистыйТВ — откат вернёт прежнюю */
+  var ourKeyboard by mutableStateOf(false)
+    private set
+  /** Клавиатура по умолчанию сейчас и результат смены */
+  var keyboardNow by mutableStateOf("")
+    private set
+  var keyboardResult by mutableStateOf<TvSession.KeyboardResult?>(null)
+    private set
 
   private fun resetOperation() {
     log.clear()
     cleanResult = null
     restoreResult = null
+    keyboardResult = null
     dnsResult = null
     homeResult = null
     hardResult = null
@@ -421,10 +430,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   fun openRestore() {
     go(Screen.Restore)
-    op { journal = store.recorded() + removedHome(); ourHome = ourLauncherIsHome() }
+    op { journal = store.recorded() + removedHome(); ourHome = ourLauncherIsHome(); ourKeyboard = ourKeyboardIsDefault() }
   }
 
-  fun runRestore() = op { restoreResult = restore(); journal = store.recorded() + removedHome(); ourHome = ourLauncherIsHome() }
+  fun runRestore() = op {
+    restoreResult = restore()
+    journal = store.recorded() + removedHome()
+    ourHome = ourLauncherIsHome()
+    ourKeyboard = ourKeyboardIsDefault()
+  }
+
+  fun openKeyboard() {
+    go(Screen.Keyboard)
+    op { keyboardNow = currentKeyboard() }
+  }
+
+  fun installLeanKey() = op { keyboardResult = installLeanKey(); keyboardNow = currentKeyboard() }
+
+  /** Gboard: файл, выбранный на телефоне, копируем к себе и проверяем подпись Google перед установкой */
+  fun installGboard(uri: android.net.Uri?) = op {
+    val file = uri?.let { u ->
+      File(ctx.cacheDir, "gboard-picked.apk").also { f ->
+        val input = ctx.contentResolver.openInputStream(u) ?: throw IOException("Не удалось открыть выбранный файл")
+        input.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+      }
+    }
+    try {
+      keyboardResult = installGboard(file)
+    } finally {
+      file?.delete()
+    }
+    keyboardNow = currentKeyboard()
+  }
 
   fun openDns() {
     go(Screen.Dns)

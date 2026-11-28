@@ -413,6 +413,57 @@ $env:USERPROFILE = $realProfile
 $src = [IO.File]::ReadAllText((Join-Path $root 'src\main.ps1'), [Text.Encoding]::UTF8)
 Check 'в скрипте нет обхода защиты из базы' ($src -notmatch 'override_protect')
 
+# 14. Клавиатура
+$yandexIme = 'ru.yandex.androidkeyboard.tv/com.android.inputmethod.latin.LatinIME'
+$leanKey = 'org.liskovsoft.androidtv.rukeyboard'
+$gboard = 'com.google.android.inputmethod.latin'
+Get-ChildItem (Join-Path $tmp 'work') -Recurse -Filter 'disabled-by-chistytv.txt' -ErrorAction SilentlyContinue | Remove-Item -Force
+$noGboard = Join-Path $tmp 'no-gboard.apk'   # -GboardApk на несуществующий файл: не берём Gboard из настоящих «Загрузок»
+$tv = New-Tv ($installed + @('ru.yandex.androidkeyboard.tv', $leanKey))
+$out = Run @('-Action', 'keyboard', '-Yes', '-GboardApk', $noGboard)
+Check 'клавиатура: LeanKey включён, прежняя записана на ТВ' (((State $tv).ime -like "$leanKey/*") -and (State $tv).keyboard_before -eq $yandexIme -and $out -match 'Клавиатура по умолчанию — LeanKey') $out
+$out = Run @('-Action', 'restore', '-Yes')
+Check 'клавиатура: откат без журнала вернул клавиатуру Яндекса' ((State $tv).ime -eq $yandexIme -and -not (State $tv).keyboard_before -and $out -notmatch 'нет журнала' -and @((State $tv).disabled) -notcontains 'ru.yandex.androidkeyboard.tv') $out
+
+$tv = New-Tv ($installed + @('ru.yandex.androidkeyboard.tv', $gboard))
+$out = Run @('-Action', 'keyboard', '-Yes')
+Check 'клавиатура: встроенный Gboard включается без установки' (((State $tv).ime -like "$gboard/*") -and -not (State $tv).pushed_file) $out
+
+$tv = New-Tv ($installed + @('ru.yandex.androidkeyboard.tv', $leanKey))
+$junk = Join-Path $tmp 'gboard-junk.apk'
+[IO.File]::WriteAllText($junk, 'не zip')
+$out = Run @('-Action', 'keyboard', '-Yes', '-GboardApk', $junk)
+Check 'клавиатура: мусор вместо Gboard не ставится, предложен LeanKey' (($out -match 'это не APK') -and -not (State $tv).pushed_file -and ((State $tv).ime -like "$leanKey/*")) $out
+
+$tv = New-Tv ($installed + @('ru.yandex.androidkeyboard.tv', $leanKey)) @{ refuse_ime = $true }
+$out = Run @('-Action', 'keyboard', '-Yes', '-GboardApk', $noGboard)
+Check 'клавиатура: прошивка не даёт сменить — подсказка, откат не нужен' (($out -match 'Текущая клавиатура') -and (State $tv).ime -ne "$leanKey" -and -not ((State $tv).keyboard_before -and (State $tv).ime -and (State $tv).ime -ne (State $tv).keyboard_before)) $out
+
+# 14б. Проверка файла Gboard: пакет, BUNDLE, подпись Google
+& {
+  Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+  foreach ($n in 'Get-ApkCertHashes', 'Get-ApkV1Certs', 'Test-GboardApk') {
+    . ([scriptblock]::Create(($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $false) | Select-Object -First 1).Extent.Text))
+  }
+  $Script:GboardPackage = 'com.google.android.inputmethod.latin'
+  $Script:GoogleCerts = @('1975b2f17177bc89a5dff31f9e64a6cae281a53dc1d1d59b1d147fe1c82afa00')
+  $Script:GoogleCertsSha1 = @('38918a453d07199354f8b19af05ec6562ced5788', '58e1c4133f7441ec3d2c270270a14802da47ba0e')
+  function New-Zip([string]$Path, [hashtable]$Entries) {
+    if (Test-Path $Path) { Remove-Item $Path -Force }
+    $z = [IO.Compression.ZipFile]::Open($Path, 'Create')
+    try { foreach ($k in $Entries.Keys) { $e = $z.CreateEntry($k); $s = $e.Open(); $s.Write($Entries[$k], 0, $Entries[$k].Length); $s.Dispose() } } finally { $z.Dispose() }
+  }
+  $fake = Join-Path $tmp 'gboard-fake.apk'
+  New-Zip $fake @{ 'AndroidManifest.xml' = [Text.Encoding]::Unicode.GetBytes("`0com.google.android.inputmethod.latin`0") }
+  Check 'Gboard: без подписи Google не проходит' ((Test-GboardApk $fake) -match 'не подписан Google')
+  New-Zip $fake @{ 'AndroidManifest.xml' = [Text.Encoding]::Unicode.GetBytes('com.other.app') }
+  Check 'Gboard: другой пакет не проходит' ((Test-GboardApk $fake) -match 'это не Gboard')
+  New-Zip $fake @{ 'base.apk' = [byte[]](1, 2); 'split_config.ru.apk' = [byte[]](1, 2) }
+  Check 'Gboard: сборка BUNDLE не проходит' ((Test-GboardApk $fake) -match 'BUNDLE')
+  Check 'Gboard: мусор не проходит' ((Test-GboardApk $junk) -match 'это не APK')
+  if ($env:CHISTYTV_IT_GBOARD) { Check 'Gboard: настоящий APK Google проходит' ($null -eq (Test-GboardApk $env:CHISTYTV_IT_GBOARD)) }
+}
+
 # 13. Запуск «irm | iex»: загрузчик без BOM и только ASCII, иначе PowerShell не поймёт блок param
 $launcher = [IO.File]::ReadAllBytes($script)
 Check 'chistytv.ps1 без BOM' (-not ($launcher[0] -eq 0xEF -and $launcher[1] -eq 0xBB -and $launcher[2] -eq 0xBF))

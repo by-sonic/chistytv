@@ -86,7 +86,10 @@ switch ($argv[0]) {
       return
     }
     if ($cmd -match '^pm install -r ') {
-      $pkg = if ($state.pushed_file -eq 'CleanYourTV-Launcher-3.6.apk') { 'com.gathin.tvhome' } else { 'com.installed.by.test' }
+      $pkg = if ($state.pushed_file -eq 'CleanYourTV-Launcher-3.6.apk') { 'com.gathin.tvhome' }
+      elseif ($state.pushed_file -match '^leankey') { 'org.liskovsoft.androidtv.rukeyboard' }
+      elseif ($state.pushed_file -match 'gboard') { 'com.google.android.inputmethod.latin' }
+      else { 'com.installed.by.test' }
       $state.installed = @($state.installed) + $pkg | Select-Object -Unique
       Save
       'Success'; return
@@ -107,6 +110,24 @@ switch ($argv[0]) {
     }
     if ($cmd -match '^dumpsys wifi') { $state.wifi_owner; return }
     if ($cmd -match '^am start ') { $state.started = @($state.started) + $cmd; Save; 'Starting: Intent { act=android.intent.action.VIEW }'; return }
+    # Клавиатуры: у каждого установленного пакета-клавиатуры своя служба, как в «ime list -a -s»
+    $imes = [ordered]@{
+      'ru.yandex.androidkeyboard.tv'          = 'ru.yandex.androidkeyboard.tv/com.android.inputmethod.latin.LatinIME'
+      'org.liskovsoft.androidtv.rukeyboard'   = 'org.liskovsoft.androidtv.rukeyboard/com.liskovsoft.leankeyboard.ime.LeanbackImeService'
+      'com.google.android.inputmethod.latin'  = 'com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME'
+    }
+    $haveImes = @($imes.Keys | Where-Object { @($state.installed) -contains $_ } | ForEach-Object { $imes[$_] })
+    if ($cmd -eq 'settings get secure default_input_method') { if ($state.ime) { $state.ime } else { $imes['ru.yandex.androidkeyboard.tv'] }; return }
+    if ($cmd -eq 'ime list -a -s') { $haveImes; return }
+    if ($cmd -match "^ime enable '([^']+)'$") { "Input method $($Matches[1]): now enabled"; return }
+    if ($cmd -match "^ime set '([^']+)'$") {
+      if ($state.refuse_ime -or $haveImes -notcontains $Matches[1]) { "Unknown input method $($Matches[1]) cannot be selected for user #0"; return }
+      $state | Add-Member -Force ime $Matches[1]; Save
+      "Input method $($Matches[1]) selected for user #0"; return
+    }
+    if ($cmd -match "^mkdir -p \S+ && echo '([^']*)' > \S+keyboard-before\.txt$") { $state | Add-Member -Force keyboard_before $Matches[1]; Save; return }
+    if ($cmd -match '^cat \S+keyboard-before\.txt 2>/dev/null$') { "$($state.keyboard_before)"; return }
+    if ($cmd -match '^rm -f \S+keyboard-before\.txt$') { $state | Add-Member -Force keyboard_before ''; Save; return }
     if ($cmd -match '^settings list') { 'a=1'; return }
     if ($cmd -match '^settings get global private_dns_mode') { $state.dns_mode; return }
     if ($cmd -match '^settings get global private_dns_specifier') { $state.dns_spec; return }

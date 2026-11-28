@@ -103,6 +103,9 @@ object ApkSources {
     throw IOException("В последнем релизе $repo нет подходящего файла.")
   }
 
+  /** LeanKey: в релизе один APK на все процессоры */
+  fun leanKey(net: Net): ApkSource = githubAsset(net, "yuliskov/LeanKeyboard", listOf("\\.apk$"))
+
   fun launcher(net: Net, info: TvInfo): ApkSource =
     githubAsset(net, "leanbitlab-org/LtvLauncher", listOf("${abi(info)}-release\\.apk$", "universal-release\\.apk$"))
 }

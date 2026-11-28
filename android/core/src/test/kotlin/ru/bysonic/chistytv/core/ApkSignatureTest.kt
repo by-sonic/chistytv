@@ -75,6 +75,57 @@ class ApkSignatureTest {
     assertThrows(IOException::class.java) { cache.get("happ", Output.None) { ApkSources.happ } }
   }
 
+  /** Настоящий zip с манифестом, а перед центральным каталогом — блок подписи v2 с одним сертификатом */
+  private fun signedZip(cert: ByteArray?, entries: Map<String, ByteArray>): File {
+    val zip = ByteArrayOutputStream().also { bos ->
+      java.util.zip.ZipOutputStream(bos).use { z -> entries.forEach { (n, b) -> z.putNextEntry(java.util.zip.ZipEntry(n)); z.write(b); z.closeEntry() } }
+    }.toByteArray()
+    val f = File.createTempFile("gboard", ".apk")
+    if (cert == null) return f.apply { writeBytes(zip) }
+    val eocd = (zip.size - 22 downTo 0).first { ByteBuffer.wrap(zip, it, 4).order(ByteOrder.LITTLE_ENDIAN).int == 0x06054b50 }
+    val cd = ByteBuffer.wrap(zip, eocd + 16, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    val certs = u32(cert.size) + cert
+    val signed = u32(0) + u32(certs.size) + certs
+    val signer = u32(signed.size) + signed
+    val seq = u32(signer.size) + signer
+    val value = u32(seq.size) + seq
+    val pair = u64(4L + value.size) + u32(0x7109871a) + value
+    val size = pair.size + 24L
+    val block = u64(size) + pair + u64(size) + "APK Sig Block 42".toByteArray()
+    val out = zip.copyOfRange(0, cd) + block + zip.copyOfRange(cd, zip.size)
+    ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).putInt(eocd + block.size + 16, cd + block.size)
+    return f.apply { writeBytes(out) }
+  }
+
+  private val gboardManifest = ("\u0000" + TvSession.GBOARD_PACKAGE + "\u0000").toByteArray(Charsets.UTF_16LE)
+
+  @Test
+  fun `Gboard — подписан Google и пакет тот, файл проходит`() {
+    val google = "google".toByteArray()
+    assertEquals(null, ApkSignature.gboardProblem(signedZip(google, mapOf("AndroidManifest.xml" to gboardManifest)), setOf(sha(google)), emptySet()))
+  }
+
+  @Test
+  fun `Gboard — чужая подпись, другой пакет, сборка BUNDLE и мусор не проходят`() {
+    val google = "google".toByteArray()
+    val foreign = ApkSignature.gboardProblem(signedZip("чужой".toByteArray(), mapOf("AndroidManifest.xml" to gboardManifest)), setOf(sha(google)), emptySet())
+    assertTrue(foreign, foreign!!.contains("не подписан Google"))
+    val other = ApkSignature.gboardProblem(signedZip(google, mapOf("AndroidManifest.xml" to "com.other.app".toByteArray(Charsets.UTF_16LE))), setOf(sha(google)), emptySet())
+    assertTrue(other, other!!.contains("это не Gboard"))
+    val bundle = ApkSignature.gboardProblem(signedZip(null, mapOf("base.apk" to ByteArray(4), "split_config.ru.apk" to ByteArray(4))), setOf(sha(google)), emptySet())
+    assertTrue(bundle, bundle!!.contains("BUNDLE"))
+    val junk = File.createTempFile("junk", ".apk").apply { writeText("не zip") }
+    assertTrue(ApkSignature.gboardProblem(junk, setOf(sha(google)), emptySet())!!.contains("это не APK"))
+  }
+
+  /** Настоящий Gboard для Android TV (APK с APKMirror) — CHISTYTV_IT_GBOARD */
+  @Test
+  fun `настоящий Gboard подписан Google`() {
+    val f = System.getenv("CHISTYTV_IT_GBOARD")?.let(::File)
+    assumeTrue("CHISTYTV_IT_GBOARD не задан", f != null)
+    assertEquals(null, ApkSignature.gboardProblem(f!!))
+  }
+
   /** CHISTYTV_IT_APKS — папка с настоящими APK: smarttube*, happ*, ltv*, чужой app-release.apk */
   @Test
   fun `настоящие APK издателей`() {
@@ -87,6 +138,7 @@ class ApkSignatureTest {
         f.name.startsWith("st-") -> ApkSignature.PINS["smarttube"]
         f.name.startsWith("happ") -> ApkSignature.PINS["happ"]
         f.name.startsWith("LTv") -> ApkSignature.PINS["ltvlauncher"]
+        f.name.startsWith("LeanKey") -> ApkSignature.PINS["leankey"]
         else -> null
       }
       println("${f.name}: $h")

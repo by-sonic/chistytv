@@ -56,6 +56,18 @@ class TvStore(root: File, info: TvInfo, private val adb: Adb, private val now: (
     adb.shell("rm -f $TV_DNS")
   }
 
+  /** Клавиатура до ЧистогоТВ: «Вернуть как было» включит её. Хранится на ТВ — тот же файл читает скрипт. */
+  fun saveKeyboardBefore(id: String) {
+    if (!TvSession.IME_ID.matches(id)) return
+    adb.shell("mkdir -p $TV_DIR && echo '$id' > $TV_KEYBOARD")
+  }
+
+  fun keyboardBefore(): String? = adb.shell("cat $TV_KEYBOARD 2>/dev/null").trim().takeIf { TvSession.IME_ID.matches(it) }
+
+  fun clearKeyboardBefore() {
+    adb.shell("rm -f $TV_KEYBOARD")
+  }
+
   fun backup(info: TvInfo): File {
     val b = File(dir, stamp())
     b.mkdirs()
@@ -70,6 +82,7 @@ class TvStore(root: File, info: TvInfo, private val adb: Adb, private val now: (
     const val TV_DIR = "/data/local/tmp/chistytv"
     const val TV_JOURNAL = "$TV_DIR/disabled-by-chistytv.txt"
     const val TV_DNS = "$TV_DIR/dns-before.txt"
+    const val TV_KEYBOARD = "$TV_DIR/keyboard-before.txt"
     /** null — настройку ни разу не меняли */
     val DNS_MODE = Regex("^(off|opportunistic|hostname|null)$")
     val SAFE_PKG = Regex("^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+$")

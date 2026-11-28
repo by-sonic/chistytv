@@ -635,6 +635,75 @@ class TvSessionTest {
     assertFalse(tv.commands.any { it.startsWith("cmd package set-home-activity") })
   }
 
+  private val leanKeyRelease = """{"tag_name":"6.1.31","assets":[{"name":"LeanKeyboard_v6.1.31_playstore_r.apk","browser_download_url":"https://github.com/yuliskov/LeanKeyboard/releases/download/6.1.31/LeanKeyboard_v6.1.31_playstore_r.apk"}]}"""
+  private val yandexIme = "ru.yandex.androidkeyboard.tv/com.android.inputmethod.latin.LatinIME"
+
+  @Test
+  fun `клавиатура — LeanKey ставится, включается, откат возвращает Яндекс`() {
+    val tv = FakeTv(installed + "ru.yandex.androidkeyboard.tv")
+    tv.nextInstall = TvSession.LEANKEY_PACKAGE
+    val net = StubNet(leanKeyRelease)
+    val r = run(tv, net)
+    assertEquals(TvSession.KeyboardResult.SWITCHED, r.session.installLeanKey())
+    assertTrue(net.downloaded.single().endsWith("LeanKeyboard_v6.1.31_playstore_r.apk"))
+    assertTrue(tv.ime.startsWith("${TvSession.LEANKEY_PACKAGE}/"))
+    assertEquals(yandexIme, tv.files[TvStore.TV_KEYBOARD]?.trim())
+    assertTrue(r.session.ourKeyboardIsDefault())
+    // Клавиатуры в журнале отключённого нет, но откат всё равно доступен и возвращает прежнюю
+    val res = r.session.restore()
+    assertEquals(true, res.keyboard)
+    assertEquals(yandexIme, tv.ime)
+    assertFalse(r.text.contains("нет журнала"))
+    assertFalse(TvStore.TV_KEYBOARD in tv.files)
+    assertTrue("Яндекс-клавиатура не отключалась", "ru.yandex.androidkeyboard.tv" !in tv.disabled)
+  }
+
+  @Test
+  fun `клавиатура — LeanKey, потом Gboard, откат возвращает самую первую`() {
+    val tv = FakeTv(installed + listOf("ru.yandex.androidkeyboard.tv", TvSession.GBOARD_PACKAGE))
+    tv.nextInstall = TvSession.LEANKEY_PACKAGE
+    val r = run(tv, StubNet(leanKeyRelease))
+    r.session.installLeanKey()
+    // Gboard уже стоит (Google TV) — файл не нужен
+    assertEquals(TvSession.KeyboardResult.SWITCHED, r.session.installGboard(null))
+    assertTrue(tv.ime.startsWith("${TvSession.GBOARD_PACKAGE}/"))
+    assertEquals(yandexIme, tv.files[TvStore.TV_KEYBOARD]?.trim())
+    r.session.restore()
+    assertEquals(yandexIme, tv.ime)
+  }
+
+  @Test
+  fun `клавиатура — встроенный Gboard не переустанавливаем, только включаем`() {
+    val tv = FakeTv(installed + listOf("ru.yandex.androidkeyboard.tv", TvSession.GBOARD_PACKAGE))
+    val r = run(tv)
+    val file = File.createTempFile("gboard", ".apk").apply { writeText("что угодно") }
+    assertEquals(TvSession.KeyboardResult.SWITCHED, r.session.installGboard(file))
+    assertFalse(tv.commands.any { it.startsWith("pm install") })
+    assertTrue(tv.ime.startsWith("${TvSession.GBOARD_PACKAGE}/"))
+  }
+
+  @Test
+  fun `клавиатура — чужой файл вместо Gboard не ставится`() {
+    val tv = FakeTv(installed)
+    val r = run(tv)
+    val junk = File.createTempFile("gboard", ".apk").apply { writeText("не zip") }
+    assertEquals(TvSession.KeyboardResult.BAD_FILE, r.session.installGboard(junk))
+    assertFalse(tv.commands.any { it.startsWith("pm install") })
+    assertTrue(r.text.contains("это не APK"))
+  }
+
+  @Test
+  fun `клавиатура — прошивка не даёт сменить, подсказываем путь в настройках`() {
+    val tv = FakeTv(installed + listOf("ru.yandex.androidkeyboard.tv", TvSession.LEANKEY_PACKAGE))
+    tv.refuseIme = true
+    val r = run(tv)
+    assertEquals(TvSession.KeyboardResult.NOT_SWITCHED, r.session.installLeanKey())
+    assertEquals(yandexIme, tv.ime)
+    assertTrue(r.text.contains("Текущая клавиатура"))
+    assertFalse("нечего возвращать — откат клавиатуру не трогает", r.session.ourKeyboardIsDefault())
+    assertEquals(null, r.session.restore().keyboard)
+  }
+
   @Test
   fun `откат без журнала — честно говорим`() {
     val r = run(FakeTv(installed))
