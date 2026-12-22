@@ -22,6 +22,7 @@ import ru.bysonic.chistytv.adb.AdbKeys
 import ru.bysonic.chistytv.adb.Discovery
 import ru.bysonic.chistytv.adb.FoundTv
 import ru.bysonic.chistytv.adb.TvConnection
+import ru.bysonic.chistytv.adb.explainConnect
 import ru.bysonic.chistytv.core.ApkCache
 import ru.bysonic.chistytv.core.AppRelease
 import ru.bysonic.chistytv.core.Db
@@ -277,7 +278,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         goRoot(Screen.Home)
       }.onFailure { e ->
         if (screen != Screen.Connecting) return@onFailure
-        connectError = explain(e, host, port)
+        connectError = explainConnect(e, host, port, discovery.vpnActive())
       }
     }
   }
@@ -290,21 +291,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
   fun cancelConnect() {
     connectJob?.cancel()
     connectJob = null
-  }
-
-  private fun explain(e: Throwable, host: String, port: Int): String {
-    val m = e.message.orEmpty()
-    return when {
-      e is io.github.muntashirakon.adb.AdbPairingRequiredException ->
-        "Телевизор просит подключение по коду: «Для разработчиков» → «Беспроводная отладка» → «Подключить по коду»."
-      m.contains("ECONNREFUSED", true) || m.contains("refused", true) ->
-        "$host:$port не принимает подключение. Проверьте, что на ТВ включена «Отладка по сети» (или «Отладка по USB») и телевизор не перезагружался."
-      m.contains("timed out", true) || m.contains("timeout", true) || e is InterruptedException ->
-        if (connectTarget.isNotEmpty()) "Телевизор не ответил. Если на экране ТВ было окно «Разрешить отладку?» — подтвердите его и попробуйте ещё раз." else m
-      m.contains("EHOSTUNREACH", true) || m.contains("ENETUNREACH", true) || m.contains("No route", true) ->
-        "Телевизор недоступен. Телефон и ТВ должны быть в одной Wi-Fi сети" + if (discovery.vpnActive()) "; VPN на телефоне может закрывать доступ к домашней сети." else "."
-      else -> "Не подключился к $host:$port: ${m.ifBlank { e.javaClass.simpleName }}"
-    }
   }
 
   /** Подключение по коду (Android 11+): пара, затем TLS-подключение к порту беспроводной отладки */
