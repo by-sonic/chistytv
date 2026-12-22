@@ -9,6 +9,9 @@
     <!-- Поиск беспроводной отладки Android 11+ по mDNS -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
+    <!-- Обновление самого ЧистогоТВ: новую версию ставит система и только после вашего согласия -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- spake2-android (пара по коду) не указывает targetSdk, и сборщик по правилу для старых библиотек
          дописывает эти разрешения сам. Приложению они не нужны: телефон и файлы оно не читает. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove" />
@@ -34,6 +37,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Сюда системный установщик сообщает, как прошло обновление ЧистогоТВ -->
+        <receiver
+            android:name=".update.UpdateReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

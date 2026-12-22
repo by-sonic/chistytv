@@ -1,5 +1,7 @@
 package ru.bysonic.chistytv.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -26,8 +28,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VpnLock
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,10 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import ru.bysonic.chistytv.BuildConfig
 import ru.bysonic.chistytv.MainViewModel
 import ru.bysonic.chistytv.Screen
 import ru.bysonic.chistytv.ui.theme.C
@@ -107,6 +113,8 @@ fun StartScreen(vm: MainViewModel) {
         style = MaterialTheme.typography.bodyLarge,
         color = C.TextDim,
       )
+
+      UpdateCard(vm)
 
       vm.lastTv?.let { (address, name) ->
         Spacer(Modifier.height(24.dp))
@@ -182,10 +190,68 @@ fun StartScreen(vm: MainViewModel) {
         style = MaterialTheme.typography.bodySmall,
         color = C.TextMuted,
       )
+      val checking = vm.update is MainViewModel.Update.Checking
+      Text(
+        when (vm.update) {
+          MainViewModel.Update.Checking -> "Версия ${BuildConfig.VERSION_NAME}. Проверяю обновления…"
+          MainViewModel.Update.UpToDate -> "Версия ${BuildConfig.VERSION_NAME}, новее нет"
+          else -> "Версия ${BuildConfig.VERSION_NAME}. Проверить обновления"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = C.TextDim,
+        textDecoration = if (checking) null else TextDecoration.Underline,
+        modifier = Modifier.clickable(enabled = !checking) { vm.checkUpdate(byHand = true) }.padding(vertical = 14.dp),
+      )
       Spacer(Modifier.height(16.dp))
     }
     BottomActions {
       PrimaryButton("Найти телевизор", { vm.go(Screen.Search); vm.startScan() }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Search)
     }
+  }
+}
+
+/** Новая версия приложения: видно на стартовом экране, пока телевизор не подключён и ничего не прервётся */
+@Composable
+private fun UpdateCard(vm: MainViewModel) {
+  val state = vm.update
+  val context = LocalContext.current
+  val release = when (state) {
+    is MainViewModel.Update.Available -> state.release
+    is MainViewModel.Update.Installing -> state.release
+    is MainViewModel.Update.Failed -> state.release
+    else -> null
+  }
+  if (release == null) {
+    if (state is MainViewModel.Update.Failed) {
+      Spacer(Modifier.height(20.dp))
+      Hint(state.text, Icons.Rounded.WarningAmber, C.Warn)
+    }
+    return
+  }
+  val installing = state is MainViewModel.Update.Installing
+  Spacer(Modifier.height(24.dp))
+  Panel(Modifier.fillMaxWidth(), border = C.Accent) {
+    Text("Вышла версия ${release.version}", style = MaterialTheme.typography.titleMedium, color = C.Text)
+    Spacer(Modifier.height(4.dp))
+    Text(
+      when (state) {
+        is MainViewModel.Update.Installing -> "Скачиваю и проверяю. Потом Android спросит, обновить ли приложение: после установки откройте ЧистыйТВ снова."
+        is MainViewModel.Update.Failed -> state.text
+        else -> "У вас ${BuildConfig.VERSION_NAME}. Скачаю с GitHub, проверю подпись и передам Android. На телевизоре ничего не изменится."
+      },
+      style = MaterialTheme.typography.bodyMedium,
+      color = if (state is MainViewModel.Update.Failed) C.Fail else C.TextDim,
+    )
+    Spacer(Modifier.height(14.dp))
+    PrimaryButton(if (state is MainViewModel.Update.Failed) "Попробовать ещё раз" else "Обновить", { vm.installUpdate(release) }, Modifier.fillMaxWidth(), Icons.Rounded.Download, enabled = !installing, loading = installing)
+    Text(
+      "Что нового",
+      style = MaterialTheme.typography.bodyMedium,
+      color = C.TextDim,
+      textDecoration = TextDecoration.Underline,
+      modifier = Modifier
+        .clickable { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+        .padding(vertical = 14.dp),
+    )
   }
 }
