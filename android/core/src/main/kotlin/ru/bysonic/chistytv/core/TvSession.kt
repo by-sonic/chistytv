@@ -43,6 +43,8 @@ class TvSession(
     var protected = 0
     val store = store
     for (e in entries) {
+      // Обрыв связи (исключение ниже) оставит запись: ТВ мог успеть отключить пакет
+      store.intend(e.id)
       // По одному пакету на вызов: в цепочке команд pm может молча остановиться после первой
       var r = adb.shell("pm disable-user --user 0 ${e.id}")
       // Прошивка Homatics на Android 14 отвечает «This command is illegal!» на --user 0, а без него отключает
@@ -53,11 +55,13 @@ class TvSession(
         out.ok("${e.title} (${e.id})")
         done += e
       } else if (PROTECTED.containsMatchIn(r)) {
+        store.forget(e.id)
         // Производитель внёс пакет в список защищённых: shell его не отключит, остальным это не мешает
         out.warn("${e.title} (${e.id}): прошивка защищает этот пакет, отключить его нельзя.")
         failed += e to r
         protected++
       } else {
+        store.forget(e.id)
         out.warn("${e.id}: ${shortError(r)}")
         failed += e to r
       }
@@ -66,7 +70,7 @@ class TvSession(
     val notApplied = entries.filter { it.id !in now }
     val refused = done.isEmpty() && entries.size > protected
     if (refused) {
-      out.fail("Прошивка не даёт отключать пакеты. Тогда остаётся блокировка рекламы через DNS.")
+      out.fail("Прошивка не даёт отключать пакеты. " + if (info.sdk >= PRIVATE_DNS_SDK) "Тогда остаётся блокировка рекламы через DNS." else ROUTER_DNS_HINT)
     } else if (notApplied.isNotEmpty()) {
       out.warn("Не применилось: ${notApplied.joinToString(", ") { it.id }}")
     }
@@ -85,7 +89,9 @@ class TvSession(
     out.ok("Бэкап: ${backup.name}")
     val r = disable(selected)
     refresh()
-    if (!r.refused) {
+    if (r.done.isEmpty()) {
+      if (!r.refused) out.info("Ничего не отключено.")
+    } else {
       out.ok("Готово. Перезагрузите телевизор и проверьте, что всё нужное работает.")
       out.hint("Что-то сломалось — откройте ЧистыйТВ и выберите «Вернуть как было».")
     }
@@ -93,7 +99,8 @@ class TvSession(
     // штатный лаунчер. Его не отключаем — иначе ТВ останется без главного экрана.
     val hint = info.installed.none { it in KNOWN_LAUNCHERS }
     if (hint) {
-      out.warn(
+      // Это подсказка, а не сбой: в «Что не получилось» отчёта она попадать не должна
+      out.hint(
         "Ряды с рекламой на главном экране рисует сам штатный лаунчер — чистка его не трогает, иначе ТВ " +
           "останется без главного экрана. Чтобы убрать и их, выберите «Новый главный экран без рекламных рядов».",
       )
@@ -101,13 +108,14 @@ class TvSession(
     return CleanResult(backup, r, hint)
   }
 
-  /** home и keyboard: null — менять не пришлось, true — вернули штатное, false — не вышло */
+  /** home, keyboard и dns: null — менять не пришлось, true — вернули штатное, false — не вышло */
   data class RestoreResult(
     val restored: List<String>,
     val failed: List<String>,
     val hadJournal: Boolean,
     val home: Boolean? = null,
     val keyboard: Boolean? = null,
+    val dns: Boolean? = null,
   )
 
   /**
@@ -117,7 +125,8 @@ class TvSession(
   fun removedHome(): List<String> {
     fun list(command: String) = TvInfo.parsePackages(adb.shell(command))
       .filter { TvStore.SAFE_PKG.matches(it) && it !in KNOWN_LAUNCHERS && HOME_NAME.containsMatchIn(it) && "updater" !in it }
-      .filterNot { db.entry(it)?.action == "disable" } // У сервисов рекламных рядов тоже бывает launcher в имени.
+      // У сервисов рекламных рядов и каналов (Mi TV+) тоже бывает launcher или tvhome в имени
+      .filterNot { p -> db.entry(p)?.let { it.action == "disable" || it.group == "streaming" } == true }
     val now = list("pm list packages").toSet()
     return list("pm list packages -u").filter { it !in now } +
       list("pm list packages -d").filter { "enabled=3" in adb.shell("dumpsys package $it") }
@@ -125,15 +134,17 @@ class TvSession(
 
   fun restore(): RestoreResult {
     val store = store
-    val home = removedHome()
+    val recorded = store.recorded()
+    val home = removedHome() - recorded.toSet()
     if (home.isNotEmpty()) out.info("Нашёл штатный главный экран, убранный не через ЧистыйТВ: ${home.joinToString(", ")}")
-    val pkgs = (store.recorded() + home).distinct()
+    val pkgs = recorded + home
     if (pkgs.isEmpty()) {
       // Мягкий способ «Нового главного экрана» и смена клавиатуры ничего не отключают и в журнал не попадают
       val homeBack = restoreStockHome()
       val keyboardBack = restoreKeyboard()
-      if (homeBack == null && keyboardBack == null) out.warn("Для этого телевизора нет журнала ЧистогоТВ — возвращать нечего.")
-      return RestoreResult(emptyList(), emptyList(), false, homeBack, keyboardBack)
+      val dnsBack = restoreDns()
+      if (homeBack == null && keyboardBack == null && dnsBack == null) out.warn("Для этого телевизора нет журнала ЧистогоТВ — возвращать нечего.")
+      return RestoreResult(emptyList(), emptyList(), false, homeBack, keyboardBack, dnsBack)
     }
     val present = TvInfo.parsePackages(adb.shell("pm list packages"))
     val answers = pkgs.associateWith { p ->
@@ -154,15 +165,14 @@ class TvSession(
       }
     }
     // Журнал откладываем в сторону, а то, что не включилось, остаётся в новом журнале — чтобы повторить
-    store.archiveJournal()
-    bad.forEach { store.record(it) }
+    store.archiveJournal(bad)
     if (bad.isEmpty()) {
       out.ok("Все отключённые ЧистымТВ приложения включены. Перезагрузите телевизор.")
     } else {
       out.warn("Не включилось: ${bad.joinToString(", ")}. Они остались в журнале — перезагрузите телевизор и нажмите «Вернуть как было» ещё раз.")
     }
     // Штатный лаунчер уже включён выше — теперь можно отдать ему кнопку «Домой»
-    return RestoreResult(ok, bad, true, restoreStockHome(), restoreKeyboard())
+    return RestoreResult(ok, bad, true, restoreStockHome(), restoreKeyboard(), restoreDns())
   }
 
   private fun homeComponents(command: String): List<String> = adb.shell(command).lines().map { it.trim() }
@@ -182,7 +192,7 @@ class TvSession(
     val enabled = TvInfo.parsePackages(adb.shell("pm list packages -e")).toSet()
     val candidates = homeComponents("cmd package query-activities $HOME_ARGS").distinct().filter {
       val p = it.substringBefore('/')
-      p in system && p in enabled && p !in KNOWN_LAUNCHERS && !it.contains("FallbackHome")
+      p in system && p in enabled && p !in KNOWN_LAUNCHERS && !NOT_HOME.containsMatchIn(it)
     }
     val known = db.packages.filter { it.launcher }.map { it.id }
     val stock = candidates.firstOrNull { it.substringBefore('/') in known } ?: candidates.firstOrNull()
@@ -400,8 +410,8 @@ class TvSession(
   enum class DnsResult { TOO_OLD, ENABLED, ENABLED_UNCHECKED, ROLLED_BACK }
 
   fun enableDns(): DnsResult {
-    if (info.sdk < 28) {
-      out.warn("Нужен Android 9 и новее.")
+    if (info.sdk < PRIVATE_DNS_SDK) {
+      out.warn("Нужен Android 9 и новее. $ROUTER_DNS_HINT")
       return DnsResult.TOO_OLD
     }
     val before = dnsState()
@@ -418,12 +428,17 @@ class TvSession(
     // Частный DNS ходит по порту 853. Если его режет провайдер или роутер, ТВ остаётся без интернета —
     // проверяем и при неудаче сразу возвращаем как было
     out.info("Проверяю, что интернет на ТВ работает с новым DNS…")
-    repeat(4) {
-      sleep(2000)
-      if (newDnsWorks(it)) {
-        out.ok("Включено, интернет работает. Отключить можно здесь же или в настройках сети ТВ.")
-        return DnsResult.ENABLED
+    try {
+      repeat(4) {
+        sleep(2000)
+        if (newDnsWorks(it)) {
+          out.ok("Включено, интернет работает. Отключить можно здесь же или в настройках сети ТВ.")
+          return DnsResult.ENABLED
+        }
       }
+    } catch (e: IOException) {
+      out.warn("AdGuard DNS уже включён, но я не успел проверить его. Если на ТВ пропал интернет, переподключитесь и выключите AdGuard DNS здесь или нажмите «Вернуть как было».")
+      throw e
     }
     putDns(wasBefore)
     store.clearDnsBefore()
@@ -439,6 +454,16 @@ class TvSession(
     store.clearDnsBefore()
     if (was != null) out.ok("AdGuard DNS выключен, вернул как было: ${was.title}")
     else out.ok("Частный DNS выключен")
+  }
+
+  /** AdGuard DNS включил ЧистыйТВ (прежняя настройка записана на телевизоре), и он всё ещё включён */
+  fun ourDnsIsOn(): Boolean = store.dnsBefore() != null && dnsState().enabled
+
+  /** Откат DNS: вернуть настройку до ЧистогоТВ. null — менять нечего, в том числе если AdGuard человек настроил сам */
+  fun restoreDns(): Boolean? {
+    if (!ourDnsIsOn()) return null
+    disableDns()
+    return !dnsState().enabled
   }
 
   // ─── Клавиатура: Gboard из файла или LeanKey ────────────────────────
@@ -495,7 +520,13 @@ class TvSession(
   }
 
   private fun switchKeyboard(pkg: String, label: String): KeyboardResult {
-    val id = keyboards().firstOrNull { it.substringBefore('/') == pkg }
+    // О только что установленной клавиатуре система узнаёт из рассылки, на медленном ТВ — через несколько секунд
+    var id = keyboards().firstOrNull { it.substringBefore('/') == pkg }
+    for (i in 1..KEYBOARD_WAITS) {
+      if (id != null) break
+      sleep(2000)
+      id = keyboards().firstOrNull { it.substringBefore('/') == pkg }
+    }
     if (id == null) {
       out.fail("$label установлен, но система не видит его как клавиатуру. Перезагрузите телевизор и попробуйте снова.")
       return KeyboardResult.NOT_SWITCHED
@@ -549,7 +580,14 @@ class TvSession(
   fun report(tool: String, problems: List<String>): TvReport {
     val now = refresh()
     val system = TvInfo.parsePackages(adb.shell("pm list packages -s"))
-    val third = TvInfo.parsePackages(adb.shell("pm list packages -3")).size
+    val third = TvInfo.parsePackages(adb.shell("pm list packages -3"))
+    // Приложения человека в отчёт не идут, даже если он отключил их через ЧистыйТВ. Свои — называем
+    val personal = third - KNOWN_LAUNCHERS - SMARTTUBE_PACKAGES.toSet() - setOf(HAPP_PACKAGE, GBOARD_PACKAGE, LEANKEY_PACKAGE)
+    fun names(pkgs: List<String>): String {
+      val (hidden, shown) = pkgs.partition { it in personal }
+      if (hidden.isEmpty()) return shown.joinToString(", ").ifEmpty { "ничего" }
+      return if (shown.isEmpty()) "${hidden.size} из ваших приложений" else shown.joinToString(", ") + " и ещё ${hidden.size} из ваших приложений"
+    }
     val known = db.packages.map { it.id }.toSet()
     val unknown = system.filter { it !in known }.sorted()
     val off = now.disabled.filter { it in system }.sorted()
@@ -563,7 +601,13 @@ class TvSession(
     val androidLine = "- **Android:** ${now.android} (SDK ${now.sdk}), ${now.abiList}"
     val platformLine = "- **Платформа:** ${platforms.joinToString(", ") { it.name }.ifEmpty { "не распознана" }}"
     val dnsLine = "- **Частный DNS:** $dns"
-    val problemLines = problems.takeLast(15).map { TvReport.scrub(it) }.ifEmpty { listOf("ошибок в этом запуске нет") }
+    val homeLine = "- **Главный экран:** ${homes("cmd package resolve-activity $homeArgs").lastOrNull() ?: "не определён"}"
+    val homesLine = "- **Кандидаты:** ${homes("cmd package query-activities $homeArgs").distinct().joinToString(", ").ifEmpty { "нет данных" }}"
+    val recorded = store.recorded()
+    val recordedLine = "- **Отключил ЧистыйТВ:** ${names(recorded)}"
+    val problemLines = problems.takeLast(15)
+      .map { line -> personal.fold(TvReport.scrub(line)) { t, p -> t.replace(p, "<приложение>") } }
+      .ifEmpty { listOf("ошибок в этом запуске нет") }
     val head = buildList {
       add("### Отчёт о телевизоре")
       add("")
@@ -573,15 +617,15 @@ class TvSession(
       add("- **Сборка:** ${prop("ro.build.fingerprint")}")
       add("- **Чип:** ${prop("ro.board.platform")} / ${prop("ro.hardware")}")
       add(platformLine)
-      add("- **Главный экран:** ${homes("cmd package resolve-activity $homeArgs").lastOrNull() ?: "не определён"}")
-      add("- **Кандидаты:** ${homes("cmd package query-activities $homeArgs").distinct().joinToString(", ").ifEmpty { "нет данных" }}")
-      add("- **Приложения:** всего ${now.installed.size}, системных ${system.size}, сторонних $third")
+      add(homeLine)
+      add(homesLine)
+      add("- **Приложения:** всего ${now.installed.size}, системных ${system.size}, сторонних ${third.size}")
       add(dnsLine)
-      add("- **Отключил ЧистыйТВ:** ${store.recorded().joinToString(", ").ifEmpty { "ничего" }}")
+      add(recordedLine)
       add("- **Отключено на ТВ:** ${off.joinToString(", ").ifEmpty { "ничего" }}")
       // Отключал ЧистыйТВ, назад не возвращали, а пакет снова включён: его включила прошивка или магазин
-      val back = store.recorded().filter { it in now.installed && it !in now.disabled }
-      if (back.isNotEmpty()) add("- **Включились снова (не через ЧистыйТВ):** ${back.joinToString(", ")}")
+      val back = recorded.filter { it in now.installed && it !in now.disabled }
+      if (back.isNotEmpty()) add("- **Включились снова (не через ЧистыйТВ):** ${names(back)}")
       add("")
       add("**Что не получилось:**")
       problemLines.forEach { add("- $it") }
@@ -592,7 +636,8 @@ class TvSession(
       title = "Отчёт: ${now.title}, Android ${now.android}",
       full = (head + tail + ask).joinToString("\n"),
       short = (head + ask).joinToString("\n"),
-      summary = listOf(versionLine, androidLine, platformLine, dnsLine, "- **Последнее сообщение:** ${problemLines.last()}"),
+      // Чаще всего доходит только краткий отчёт: главный экран и отключённое в нём нужнее всего
+      summary = listOf(versionLine, androidLine, platformLine, dnsLine, "- **Последнее сообщение:** ${problemLines.last()}", homeLine, recordedLine, homesLine),
     )
   }
 
@@ -626,10 +671,15 @@ class TvSession(
 
   fun homeOpensLauncher(): Boolean {
     adb.shell("input keyevent KEYCODE_HOME")
-    sleep(3000)
-    val component = Regex("""(?:^|\s)([\w.]+)/[\w.$]+""").find(focusedActivity())
-      ?: throw IOException("Не удалось проверить открытый экран через ADB. Проверьте соединение с телевизором.")
-    return component.groupValues[1] == launcherPackage
+    var opened: String? = null
+    // На медленном ТВ новый главный экран в первый раз открывается дольше трёх секунд
+    for (pause in HOME_CHECKS) {
+      sleep(pause)
+      opened = Regex("""(?:^|\s)([\w.]+)/[\w.$]+""").find(focusedActivity())?.groupValues?.get(1) ?: opened
+      if (opened == launcherPackage) return true
+    }
+    if (opened == null) throw IOException("Не удалось проверить открытый экран через ADB. Проверьте соединение с телевизором.")
+    return false
   }
 
   enum class HomeResult { OPENS, STUBBORN, NO_ACTIVITY }
@@ -639,6 +689,12 @@ class TvSession(
 
   /** Назначить выбранный лаунчер главным экраном и проверить кнопкой «Домой» */
   fun makeLauncherHome(): HomeResult {
+    if (info.sdk < CMD_SDK) {
+      // Назначить главный экран командой можно с Android 7. Раньше система сама спрашивает по кнопке «Домой»
+      out.warn("Android ${info.android} не умеет назначать главный экран по ADB: это делается на самом телевизоре.")
+      out.hint("Нажмите «Домой» на пульте. Если ТВ спросит, чем открывать, выберите $launcherName и «Всегда». Не спросил — прошивка закрепила свой экран, и $launcherName открывается только из списка приложений.")
+      return HomeResult.NO_ACTIVITY
+    }
     val component = launcherComponent()
     if (component == null) {
       out.fail("Не нашёл экран лаунчера — откройте $launcherName на телевизоре один раз и попробуйте снова.")
@@ -684,7 +740,9 @@ class TvSession(
       return HardResult.WIFI_OWNER
     }
     val opens = try {
-      val result = disable(stock)
+      // Сначала парные пакеты, лаунчер последним: launcherx без setupwraith уводит ТВ в перезагрузку по кругу,
+      // а наоборот безопасно. Если связь оборвётся посередине, телевизор останется со штатным экраном.
+      val result = disable(stock.sortedBy { it.launcher })
       result.failed.isEmpty() && result.notApplied.isEmpty() && homeOpensLauncher()
     } catch (e: IOException) {
       out.warn("Ошибка ADB при смене главного экрана: ${e.message}")
@@ -708,6 +766,7 @@ class TvSession(
       out.fail("Не подтверждено включение: ${unconfirmed.joinToString { it.id }}. Переподключитесь и выберите «Вернуть как было».")
       return HardResult.RESTORE_PENDING
     }
+    store.forgetEverywhere(stock.map { it.id })
     refresh()
     out.ok("Штатные пакеты снова включены.")
     return HardResult.REVERTED
@@ -722,6 +781,8 @@ class TvSession(
     private val PROTECTED = Regex("protected package", RegexOption.IGNORE_CASE)
     private val ILLEGAL = Regex("command is illegal", RegexOption.IGNORE_CASE)
     private val HOME_NAME = Regex("launcher|tvhome|\\.home$", RegexOption.IGNORE_CASE)
+    /** Отвечают на «Домой», но главным экраном быть не должны: заглушка, заводское меню, мастер настройки */
+    private val NOT_HOME = Regex("FallbackHome|factory|setupwizard|setupwraith|provision", RegexOption.IGNORE_CASE)
     private val GONE = Regex("Unknown package|doesn't exist|does not exist|not installed", RegexOption.IGNORE_CASE)
     private val NO_SPACE =Regex("INSUFFICIENT_STORAGE|not enough space|No space left", RegexOption.IGNORE_CASE)
 
@@ -750,6 +811,12 @@ class TvSession(
     private const val HOME_ARGS = "--brief -a android.intent.action.MAIN -c android.intent.category.HOME"
     const val STOCK_HOME_HINT = "Вручную: на ТВ Настройки → Приложения → «Главный экран» (или LTvLauncher) → «Удалить». После этого «Домой» снова откроет штатный экран."
     const val ADGUARD_DNS = "dns.adguard-dns.com"
+    /** Частный DNS появился в Android 9, утилита cmd — в Android 7 */
+    private const val PRIVATE_DNS_SDK = 28
+    private const val CMD_SDK = 24
+    private const val ROUTER_DNS_HINT = "Рекламу можно резать в роутере: пропишите там AdGuard DNS (94.140.14.14 и 94.140.15.15), и она уйдёт у всех устройств дома."
+    private const val KEYBOARD_WAITS = 5
+    private val HOME_CHECKS = listOf(3000L, 2000L, 2000L)
 
     /** Настройка Android по умолчанию — её ставим, если не знаем, что было до ЧистогоТВ */
     val DEFAULT_DNS = DnsState("opportunistic", "null")

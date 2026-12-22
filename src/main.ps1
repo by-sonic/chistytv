@@ -31,7 +31,7 @@ $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Script:Version = '0.2.13'
+$Script:Version = '0.2.14'
 $Script:Repo = 'by-sonic/chistytv'
 $Script:RawBase = "https://raw.githubusercontent.com/$($Script:Repo)/main"
 $Script:Vpn = @{
@@ -144,10 +144,11 @@ function Invoke-Adb {
   return (($out | Where-Object { $_ -ne $null }) -join "`n").Trim()
 }
 
-function Sh([string]$Command, [switch]$RequireConnection) {
+function Sh([string]$Command) {
   $out = Invoke-Adb shell $Command
-  if ($RequireConnection -and $out -match '(?im)^(?:adb(?:\.exe)?:\s*)?(?:error:\s*)?(?:device (?:offline|unauthorized|''[^'']+'' not found)|no devices/emulators found|closed)\b') {
-    throw [IO.IOException]::new('Связь с телевизором потеряна. Подключитесь снова. Если штатный экран уже отключён, выберите «Вернуть как было».')
+  # Ответил сам adb, а не телевизор. Проверяем у каждой команды: иначе «device offline» сходит за отказ прошивки или список пакетов
+  if ($out -match '(?i)\A(?:adb(?:\.exe)?:\s*)?(?:error:\s*)?(?:device (?:offline|unauthorized|''[^'']+'' not found)|no devices/emulators found|closed)[^\n]*\z') {
+    throw [IO.IOException]::new('Связь с телевизором потеряна. Проверьте, что он включён и в той же сети. Что уже отключено, вернёт пункт «Вернуть как было».')
   }
   return $out
 }
@@ -302,7 +303,7 @@ function Get-Platforms {
   $hits = @()
   foreach ($pl in $Script:Db.platforms) {
     $match = $false
-    foreach ($pkg in @($pl.detect_packages)) { if ($Script:Info.Installed -contains $pkg) { $match = $true } }
+    foreach ($pkg in @($pl.detect_packages)) { if ($Script:Info.Installed -ccontains $pkg) { $match = $true } }
     if ($pl.detect_manufacturer -and ($Script:Info.Manufacturer -match $pl.detect_manufacturer -or $Script:Info.Brand -match $pl.detect_manufacturer)) { $match = $true }
     if ($match) { $hits += $pl }
   }
@@ -327,10 +328,11 @@ function Get-Plan {
   $platformIds = @('any') + @(Get-Platforms | ForEach-Object { $_.id })
   $plan = @()
   foreach ($e in $Script:Db.packages) {
-    if ($Script:Info.Installed -notcontains $e.id) { continue }
+    # Имена пакетов различают регистр: ru.sberdevices.TV и ru.sberdevices.tv — разные приложения, а -contains их путает
+    if ($Script:Info.Installed -cnotcontains $e.id) { continue }
     if ($platformIds -notcontains $e.platform) { continue }
     if ($e.action -eq 'keep') { continue }
-    if ($Script:Info.Disabled -contains $e.id) { continue }
+    if ($Script:Info.Disabled -ccontains $e.id) { continue }
     if (Test-Protected $e.id) { continue }
     $plan += $e
   }
@@ -364,10 +366,38 @@ function Get-RestoreLog { return (Join-Path $WorkDir "$(Get-TvKey)\disabled-by-c
 $Script:TvJournal = '/data/local/tmp/chistytv/disabled-by-chistytv.txt'
 $Script:SafePkg = '^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$'
 
-function Add-RestoreLog([string]$Pkg) {
+function Get-LocalLog {
+  $log = Get-RestoreLog
+  if (-not (Test-Path $log)) { return @() }
+  return @(Get-Content $log -Encoding UTF8 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+}
+
+# Запись на компьютере делаем до команды отключения: если связь оборвётся, ТВ мог успеть её выполнить,
+# и без записи «Вернуть как было» не узнает об этом пакете. Отказ прошивки — Remove-LocalLog.
+function Add-LocalLog([string]$Pkg) {
+  if (@(Get-LocalLog) -ccontains $Pkg) { return }
   $log = Get-RestoreLog
   New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
   Add-Content -Path $log -Value $Pkg -Encoding UTF8
+}
+
+function Remove-LocalLog([string[]]$Pkgs) {
+  $log = Get-RestoreLog
+  if (-not (Test-Path $log)) { return }
+  $left = @(Get-LocalLog | Where-Object { $Pkgs -cnotcontains $_ })
+  if ($left.Count) { Set-Content -Path $log -Value $left -Encoding UTF8 } else { Remove-Item $log -Force }
+}
+
+# Отключение отменили и подтвердили, что пакеты включены: убрать их из обоих журналов
+function Remove-RestoreLog([string[]]$Pkgs) {
+  Remove-LocalLog $Pkgs
+  $left = @((Sh "cat $($Script:TvJournal) 2>/dev/null") -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -cmatch $Script:SafePkg -and $Pkgs -cnotcontains $_ })
+  $write = "rm -f $($Script:TvJournal)" + (-join @($left | ForEach-Object { "; echo $_ >> $($Script:TvJournal)" }))
+  Sh $write | Out-Null
+}
+
+function Add-RestoreLog([string]$Pkg) {
+  Add-LocalLog $Pkg
   if ($Pkg -cmatch $Script:SafePkg) { Sh "mkdir -p /data/local/tmp/chistytv && echo $Pkg >> $($Script:TvJournal)" | Out-Null }
 }
 
@@ -375,7 +405,8 @@ function Add-RestoreLog([string]$Pkg) {
 # Отключённое прошивкой (enabled=2) не трогаем: только то, что отключил человек (enabled=3).
 function Get-RemovedHome {
   # У рекламных сервисов вроде leanbacklauncher.partnercustomizer тоже бывает launcher в имени.
-  $cleanable = @($Script:Db.packages | Where-Object { $_.action -eq 'disable' } | ForEach-Object { $_.id })
+  # Каналы вроде Mi TV+ (com.mitv.tvhome.mitvplus) — тоже не главный экран.
+  $cleanable = @($Script:Db.packages | Where-Object { $_.action -eq 'disable' -or $_.group -eq 'streaming' } | ForEach-Object { $_.id })
   $list = {
     param([string]$Command)
     @((Sh $Command) -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() } |
@@ -388,42 +419,49 @@ function Get-RemovedHome {
 }
 
 function Get-RestorePackages {
-  $local = @()
-  $log = Get-RestoreLog
-  if (Test-Path $log) { $local = @(Get-Content $log -Encoding UTF8) }
+  $local = @(Get-LocalLog)
   $remote = @((Sh "cat $($Script:TvJournal) 2>/dev/null") -split "`n")
   return @(($local + $remote) | ForEach-Object { "$_".Trim() } | Where-Object { $_ -cmatch $Script:SafePkg } | Select-Object -Unique)
 }
 
-function Disable-Packages($Entries, [switch]$RequireConnection) {
+function Disable-Packages($Entries) {
   $done = 0
   $protected = 0
   foreach ($e in $Entries) {
     # По одному пакету на вызов: в цепочке команд pm может молча остановиться после первой.
-    $out = Sh "pm disable-user --user 0 $($e.id)" -RequireConnection:$RequireConnection
+    Add-LocalLog $e.id
+    $out = Sh "pm disable-user --user 0 $($e.id)"
     # Прошивка Homatics на Android 14 отвечает «This command is illegal!» на --user 0, а без него отключает
-    if ($out -match 'command is illegal') { $out = Sh "pm disable-user $($e.id)" -RequireConnection:$RequireConnection }
+    if ($out -match 'command is illegal') { $out = Sh "pm disable-user $($e.id)" }
+    # pm всегда что-то отвечает; пусто — связь оборвалась, пока команда шла
+    if (-not $out) { throw [IO.IOException]::new("Команда отключения $($e.id) не подтверждена: связь с телевизором потеряна.") }
     if ($out -match 'disabled-user|new state: disabled') {
       Add-RestoreLog $e.id
       Ok "$($e.title) ($($e.id))"
       $done++
     } elseif ($out -match 'protected package') {
       # Производитель внёс пакет в список защищённых: shell его не отключит, остальным это не мешает
+      Remove-LocalLog $e.id
       Warn "$($e.title) ($($e.id)): прошивка защищает этот пакет, отключить его нельзя."
       $protected++
     } else {
+      Remove-LocalLog $e.id
       Warn "$($e.id): $(Get-ShortError $out)"
     }
   }
-  $now = (Sh 'pm list packages -d' -RequireConnection:$RequireConnection) -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() }
-  $notApplied = @($Entries | Where-Object { $now -notcontains $_.id })
+  $now = (Sh 'pm list packages -d') -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() }
+  $notApplied = @($Entries | Where-Object { $now -cnotcontains $_.id })
   if ($done -eq 0 -and $Entries.Count -gt $protected) {
-    Fail 'Прошивка не даёт отключать пакеты. Тогда остаётся блокировка рекламы через DNS (пункт меню «DNS»).'
+    # Частный DNS появился в Android 9: на старом ТВ в пункт «DNS» отправлять незачем
+    if ($Script:Info.Sdk -ge 28) { Fail 'Прошивка не даёт отключать пакеты. Тогда остаётся блокировка рекламы через DNS (пункт меню «DNS»).' }
+    else { Fail "Прошивка не даёт отключать пакеты. $(Get-RouterDnsHint)" }
   } elseif ($notApplied.Count) {
     Warn "Не применилось: $(($notApplied | ForEach-Object { $_.id }) -join ', ')"
   }
   return $done
 }
+
+function Get-RouterDnsHint { return 'Рекламу можно резать в роутере: пропишите там AdGuard DNS (94.140.14.14 и 94.140.15.15), и она уйдёт у всех устройств дома.' }
 
 # ─── Действия ────────────────────────────────────────────────────────────
 
@@ -450,6 +488,7 @@ function Invoke-Clean {
     return
   }
   New-Backup
+  $done = 0
 
   $recommended = @($plan | Where-Object { $_.action -eq 'disable' })
   $optional = @($plan | Where-Object { $_.action -eq 'ask' })
@@ -457,7 +496,7 @@ function Invoke-Clean {
   if ($recommended.Count) {
     Say "  Реклама, слежка и фоновый мусор — отключить безопасно ($($recommended.Count)):" 'White'
     foreach ($e in $recommended) { Say "    • $(Format-Entry $e)" 'DarkGray' }
-    if (Confirm 'Отключить их?') { Disable-Packages $recommended | Out-Null }
+    if (Confirm 'Отключить их?') { $done += Disable-Packages $recommended }
   }
 
   if ($optional.Count -and -not $Yes) {
@@ -473,12 +512,14 @@ function Invoke-Clean {
         $idx = [int]$n - 1
         if ($idx -ge 0 -and $idx -lt $optional.Count) { $picked += $optional[$idx] }
       }
-      if ($picked.Count) { Disable-Packages $picked | Out-Null }
+      if ($picked.Count) { $done += Disable-Packages $picked }
     }
   }
   Say ''
-  Ok 'Готово. Перезагрузите телевизор и проверьте, что всё нужное работает.'
-  Say '  Что-то сломалось — запустите ЧистыйТВ ещё раз и выберите «Вернуть как было».' 'DarkGray'
+  if ($done) {
+    Ok 'Готово. Перезагрузите телевизор и проверьте, что всё нужное работает.'
+    Say '  Что-то сломалось — запустите ЧистыйТВ ещё раз и выберите «Вернуть как было».' 'DarkGray'
+  } else { Say '  Ничего не отключено.' 'White' }
   Show-HomeHint
 }
 
@@ -514,7 +555,8 @@ function Restore-StockHome {
   $off = @((Sh 'pm list packages -d') -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() })
   $candidates = @(Get-HomeComponents "cmd package query-activities $($Script:HomeArgs)" | Select-Object -Unique | Where-Object {
       $p = ($_ -split '/')[0]
-      $system -contains $p -and $off -notcontains $p -and $ours -notcontains $p -and $_ -notmatch 'FallbackHome'
+      # Заглушка, заводское меню и мастер настройки тоже отвечают на «Домой», но главным экраном быть не должны
+      $system -ccontains $p -and $off -cnotcontains $p -and $ours -notcontains $p -and $_ -notmatch 'FallbackHome|factory|setupwizard|setupwraith|provision'
     })
   $known = @($Script:Db.packages | Where-Object { $_.launcher } | ForEach-Object { $_.id })
   $stock = $candidates | Where-Object { $known -contains ($_ -split '/')[0] } | Select-Object -First 1
@@ -537,14 +579,16 @@ function Restore-StockHome {
 function Invoke-Restore {
   Title 'Вернуть как было'
   $log = Get-RestoreLog
-  $stockHome = @(Get-RemovedHome)
+  $recorded = @(Get-RestorePackages)
+  $stockHome = @(Get-RemovedHome | Where-Object { $recorded -cnotcontains $_ })
   if ($stockHome.Count) { Say "  Нашёл штатный главный экран, убранный не через ЧистыйТВ: $($stockHome -join ', ')" 'White' }
-  $pkgs = @(@(Get-RestorePackages) + $stockHome | Select-Object -Unique)
+  $pkgs = @($recorded + $stockHome | Select-Object -Unique)
   if (-not $pkgs.Count) {
     # Мягкий способ «Нового главного экрана» и смена клавиатуры ничего не отключают и в журнал не попадают
     $homeBack = Restore-StockHome
     $keyboardBack = Restore-Keyboard
-    if ($null -eq $homeBack -and $null -eq $keyboardBack) { Warn "Для этого телевизора нет журнала ЧистогоТВ — ни здесь ($log), ни на самом ТВ." }
+    $dnsBack = Restore-Dns
+    if ($null -eq $homeBack -and $null -eq $keyboardBack -and $null -eq $dnsBack) { Warn "Для этого телевизора нет журнала ЧистогоТВ — ни здесь ($log), ни на самом ТВ." }
     return
   }
   $present = @((Sh 'pm list packages') -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() })
@@ -552,7 +596,7 @@ function Invoke-Restore {
   foreach ($pkg in $pkgs) {
     # Удалённому для пользователя pm enable отвечает «enabled», а на ТВ он так и не появляется: сначала вернуть
     $out = ''
-    if ($present -notcontains $pkg) { $out = Sh "cmd package install-existing $pkg" }
+    if ($present -cnotcontains $pkg) { $out = Sh "cmd package install-existing $pkg" }
     $answers[$pkg] = "$out`n$(Sh "pm enable $pkg")"
   }
   # Ответ pm — не доказательство: смотрим, что на самом деле стало на телевизоре
@@ -561,8 +605,8 @@ function Invoke-Restore {
   $bad = @()
   foreach ($pkg in $answers.Keys) {
     $out = $answers[$pkg]
-    if ($installed -contains $pkg -and $disabled -notcontains $pkg) { Ok $pkg }
-    elseif ($installed -notcontains $pkg -and $out -match "Unknown package|doesn't exist|does not exist|not installed") {
+    if ($installed -ccontains $pkg -and $disabled -cnotcontains $pkg) { Ok $pkg }
+    elseif ($installed -cnotcontains $pkg -and $out -match "Unknown package|doesn't exist|does not exist|not installed") {
       # Обновление прошивки убрало пакет совсем — включать нечего
       Say "  $pkg`: такого приложения на телевизоре больше нет" 'DarkGray'
     } else { Warn "$pkg`: $(Get-ShortError $out)"; $bad += $pkg }
@@ -570,8 +614,10 @@ function Invoke-Restore {
   # Журнал откладываем в сторону, а то, что не включилось, остаётся в новом журнале — чтобы повторить
   $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
   if (Test-Path $log) { Move-Item $log "$log.restored-$stamp" -Force }
-  Sh "mv $($Script:TvJournal) $($Script:TvJournal).restored-$stamp 2>/dev/null" | Out-Null
-  foreach ($pkg in $bad) { Add-RestoreLog $pkg }
+  # Сначала запись на компьютере, на ТВ — одной командой: обрыв связи не должен стереть невключённое
+  foreach ($pkg in $bad) { Add-LocalLog $pkg }
+  $keep = -join @($bad | Where-Object { $_ -cmatch $Script:SafePkg } | ForEach-Object { "; echo $_ >> $($Script:TvJournal)" })
+  Sh "mv $($Script:TvJournal) $($Script:TvJournal).restored-$stamp 2>/dev/null$keep" | Out-Null
   if ($bad.Count) {
     Warn "Не включилось: $($bad -join ', '). Они остались в журнале — перезагрузите телевизор и запустите «Вернуть как было» ещё раз."
   } else {
@@ -580,6 +626,7 @@ function Invoke-Restore {
   # Штатный лаунчер уже включён выше — теперь можно отдать ему кнопку «Домой»
   Restore-StockHome | Out-Null
   Restore-Keyboard | Out-Null
+  Restore-Dns | Out-Null
 }
 
 function Get-GitHubAsset([string]$Repo, [string[]]$Patterns) {
@@ -592,7 +639,9 @@ function Get-GitHubAsset([string]$Repo, [string[]]$Patterns) {
 }
 
 # SHA-256 сертификатов издателей. Подпись самого APK проверяет Android при установке: подделка с чужим
-# сертификатом не пройдёт здесь, а с подставленным нашим — на телевизоре.
+# сертификатом не пройдёт здесь, а с подставленным нашим — на телевизоре. Android смотрит только самую новую
+# схему, какую понимает (v3.1, v3, v2, иначе v1), и только первый сертификат подписавшего, поэтому нужный должен
+# стоять первым в каждой схеме из файла: иначе открытый сертификат издателя можно вписать туда, куда Android не посмотрит.
 $Script:ApkPins = @{
   smarttube   = '109735aa24fe85e2e1623ebb3b1ecc4bf4263f4c6374e4411d646bfa2eda482a'
   happ        = '397e98abed03c5f263ffaf4e8a1043b2a59f538b99e75cf152fa05a7e8007d8d'
@@ -600,9 +649,19 @@ $Script:ApkPins = @{
   leankey     = '955ef7b51f8fb9e4036678471a9edea0bbb3bb9b02753f796d9d6bf19dc2002d'
 }
 
-# Сертификаты из блока подписи APK (схемы v2 и v3)
-function Get-ApkCertHashes([string]$File, [string]$Algorithm = 'SHA256') {
-  $hashes = @()
+# Кем APK подписан по всем схемам сразу; не разобрали или схемы расходятся — пусто
+function Get-ApkCertHashes([string]$File) {
+  $signers = @(Get-ApkSigners $File)
+  $schemes = @($signers | ForEach-Object { $_.Scheme } | Select-Object -Unique)
+  return @($signers | ForEach-Object { $_.Sha256 } | Select-Object -Unique | Where-Object {
+      $hash = $_
+      @($signers | Where-Object { $_.Sha256 -eq $hash } | ForEach-Object { $_.Scheme } | Select-Object -Unique).Count -eq $schemes.Count
+    })
+}
+
+# Подписавшие из блока подписи APK (схемы v2, v3 и v3.1): схема и хэши первого сертификата
+function Get-ApkSigners([string]$File) {
+  $signers = @()
   try {
     $b = [IO.File]::ReadAllBytes($File)
     $eocd = -1
@@ -614,11 +673,12 @@ function Get-ApkCertHashes([string]$File, [string]$Algorithm = 'SHA256') {
     if ([Text.Encoding]::ASCII.GetString($b, $cd - 16, 16) -ne 'APK Sig Block 42') { return @() }
     $size = [long][BitConverter]::ToUInt64($b, $cd - 24)
     $pos = $cd - $size - 8 + 8
-    $sha = [Security.Cryptography.HashAlgorithm]::Create($Algorithm)
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    $sha1 = [Security.Cryptography.SHA1]::Create()
     while ($pos -lt $cd - 24) {
       $len = [long][BitConverter]::ToUInt64($b, $pos)
       $id = [BitConverter]::ToUInt32($b, $pos + 8)
-      if ($id -eq 0x7109871a -or $id -eq 0xf05368c0) {
+      if ($id -in @([uint32]0x7109871a, [uint32]4031998144, [uint32]0x1b93ad61)) {
         $v = $pos + 12
         $seqEnd = $v + 4 + [long][BitConverter]::ToUInt32($b, $v)
         $s = $v + 4
@@ -628,10 +688,13 @@ function Get-ApkCertHashes([string]$File, [string]$Algorithm = 'SHA256') {
           $c = $sd + 4 + [long][BitConverter]::ToUInt32($b, $sd)
           $ce = $c + 4
           $certsEnd = $ce + [long][BitConverter]::ToUInt32($b, $c)
-          while ($ce -lt $certsEnd) {
+          if ($ce -lt $certsEnd) {
             $n = [int][BitConverter]::ToUInt32($b, $ce)
-            $hashes += ([BitConverter]::ToString($sha.ComputeHash($b, $ce + 4, $n)) -replace '-', '').ToLower()
-            $ce += 4 + $n
+            $signers += [pscustomobject]@{
+              Scheme = $id
+              Sha256 = ([BitConverter]::ToString($sha256.ComputeHash($b, $ce + 4, $n)) -replace '-', '').ToLower()
+              Sha1   = ([BitConverter]::ToString($sha1.ComputeHash($b, $ce + 4, $n)) -replace '-', '').ToLower()
+            }
           }
           $s += 4 + $signer
         }
@@ -639,7 +702,7 @@ function Get-ApkCertHashes([string]$File, [string]$Algorithm = 'SHA256') {
       $pos += 8 + $len
     }
   } catch { return @() }
-  return @($hashes)
+  return $signers
 }
 
 # Подпись проверяем у любого файла, скачанного и сохранённого: перед установкой, каждый раз
@@ -663,10 +726,12 @@ function Get-ApkFile([string]$Key, [scriptblock]$Resolve) {
     $src = & $Resolve
     $file = Join-Path $cache "$Key-$($src.Name -replace '[^\w\.\-]', '_')"
     if (-not $file.EndsWith('.apk')) { $file += '.apk' }
-    if (-not (Test-Path $file)) {
+    # Fresh — имя файла не меняется от версии к версии (тег latest): сохранённый может быть давно устаревшим
+    if ($src.Fresh -or -not (Test-Path $file)) {
       Say "  Скачиваю $($src.Name)…" 'DarkGray'
-      try { Invoke-WebRequest -UseBasicParsing -Uri $src.Url -OutFile $file }
-      catch { Remove-Item $file -Force -ErrorAction SilentlyContinue; throw }
+      $part = "$file.part"
+      try { Invoke-WebRequest -UseBasicParsing -Uri $src.Url -OutFile $part; Move-Item -LiteralPath $part -Destination $file -Force }
+      catch { Remove-Item $part -Force -ErrorAction SilentlyContinue; throw }
     }
     return $file
   } catch {
@@ -751,6 +816,8 @@ function Install-Apk([string]$File, [string]$Label) {
   }
   if ($out -match 'VERIFICATION_FAILURE') { Say '    Прошивка запрещает установку сторонних приложений по ADB.' 'DarkGray' }
   if ($out -match 'NO_MATCHING_ABIS') { Say "    У $Label нет сборки под процессор этого телевизора ($($Script:Info.AbiList))." 'DarkGray' }
+  if ($out -match 'OLDER_SDK') { Say "    Эта версия $Label не поддерживает Android $($Script:Info.Android): нужна версия постарше." 'DarkGray' }
+  if ($out -match 'VERSION_DOWNGRADE') { Say "    На телевизоре уже стоит более новая версия $Label." 'DarkGray' }
   return $false
 }
 
@@ -776,7 +843,7 @@ function Get-SmartTubeSource {
   $abi = Get-Abi
   $name = 'smarttube_stable.apk'
   if ($abi -ne 'universal') { $name = "smarttube_stable_$abi.apk" }
-  return [pscustomobject]@{ Name = $name; Url = "https://github.com/yuliskov/SmartTube/releases/download/latest/$name" }
+  return [pscustomobject]@{ Name = $name; Url = "https://github.com/yuliskov/SmartTube/releases/download/latest/$name"; Fresh = $true }
 }
 
 function Test-SubscriptionUrl([string]$Url) {
@@ -834,7 +901,7 @@ function Invoke-YouTube {
   Say '  2) VPN на телевизор — без него YouTube в России тормозит.' 'White'
   if ($Script:Info.Installed -contains $Script:HappPackage) { Ok 'Happ уже установлен' }
   elseif (Confirm 'Установить VPN-клиент Happ (с официального GitHub)?') {
-    $apk = Get-Apk 'happ' { [pscustomobject]@{ Name = 'Happ.apk'; Url = 'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk' } }
+    $apk = Get-Apk 'happ' { [pscustomobject]@{ Name = 'Happ.apk'; Url = 'https://github.com/Happ-proxy/happ-android/releases/latest/download/Happ.apk'; Fresh = $true } }
     Install-Apk $apk 'Happ' | Out-Null
   }
 
@@ -889,7 +956,12 @@ function Get-KeyboardName([string]$Id) {
 }
 
 function Switch-Keyboard([string]$Pkg, [string]$Label) {
-  $id = Get-Keyboards | Where-Object { ($_ -split '/')[0] -eq $Pkg } | Select-Object -First 1
+  # О только что установленной клавиатуре система узнаёт из рассылки, на медленном ТВ — через несколько секунд
+  foreach ($i in 0..5) {
+    if ($i) { Start-Sleep -Seconds 2 }
+    $id = Get-Keyboards | Where-Object { ($_ -split '/')[0] -eq $Pkg } | Select-Object -First 1
+    if ($id) { break }
+  }
   if (-not $id) { Fail "$Label установлен, но система не видит его как клавиатуру. Перезагрузите телевизор и попробуйте снова."; return $false }
   $before = Get-CurrentKeyboard
   # Запоминаем только самую первую, штатную: при переходе LeanKey → Gboard откат всё равно вернёт штатную
@@ -974,13 +1046,21 @@ function Test-GboardApk([string]$File) {
   if (-not $u16.Contains($Script:GboardPackage) -and -not $u8.Contains($Script:GboardPackage)) {
     return "$name`: это не Gboard. Нужен «Gboard - the Google Keyboard (Android TV)»."
   }
-  $sha256 = @(Get-ApkCertHashes $File 'SHA256')
-  $sha1 = @(Get-ApkCertHashes $File 'SHA1')
-  foreach ($der in (Get-ApkV1Certs $File)) {
-    $sha256 += ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]$der)) -replace '-', '').ToLower()
-    $sha1 += ([BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([byte[]]$der)) -replace '-', '').ToLower()
+  $byGoogle = { $Script:GoogleCerts -contains $_.Sha256 -or $Script:GoogleCertsSha1 -contains $_.Sha1 }
+  $signers = @(Get-ApkSigners $File)
+  if ($signers.Count) {
+    # Ключ Google должен стоять в каждой схеме: какую из них проверит телевизор, зависит от версии Android
+    $google = @($signers | Group-Object Scheme | Where-Object { -not @($_.Group | Where-Object $byGoogle).Count }).Count -eq 0
+  } else {
+    # Схему v1 Android проверяет, только когда новых нет. Подписавший там — любой из сертификатов, поэтому нужны все
+    $v1 = @(foreach ($der in (Get-ApkV1Certs $File)) {
+        [pscustomobject]@{
+          Sha256 = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]$der)) -replace '-', '').ToLower()
+          Sha1   = ([BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([byte[]]$der)) -replace '-', '').ToLower()
+        }
+      })
+    $google = $v1.Count -gt 0 -and @($v1 | Where-Object $byGoogle).Count -eq $v1.Count
   }
-  $google = @($sha256 | Where-Object { $Script:GoogleCerts -contains $_ }).Count + @($sha1 | Where-Object { $Script:GoogleCertsSha1 -contains $_ }).Count
   if (-not $google) { return "$name`: файл не подписан Google — не ставлю. Скачайте Gboard заново с APKMirror." }
   return $null
 }
@@ -1112,18 +1192,27 @@ function Test-AdGuardDns($S) { return ($S.Mode -eq 'hostname' -and $S.Spec -eq $
 
 $Script:DefaultDns = [pscustomobject]@{ Mode = 'opportunistic'; Spec = 'null' }
 
+function Disable-AdGuardDns {
+  $was = Get-DnsBefore
+  if ($was -and -not (Test-AdGuardDns $was)) { Set-Dns $was; Ok "AdGuard DNS выключен, вернул как было: $(Get-DnsTitle $was)" }
+  else { Set-Dns $Script:DefaultDns; Ok 'Частный DNS выключен' }
+  Sh "rm -f $($Script:TvDnsBefore)" | Out-Null
+}
+
+# Откат DNS: вернуть настройку до ЧистогоТВ. $null — менять нечего, в том числе если AdGuard человек настроил сам.
+function Restore-Dns {
+  if (-not (Get-DnsBefore) -or -not (Test-AdGuardDns (Get-DnsState))) { return $null }
+  Disable-AdGuardDns
+  return (-not (Test-AdGuardDns (Get-DnsState)))
+}
+
 function Invoke-Dns {
   Title 'Блокировка рекламы через DNS'
-  if ($Script:Info.Sdk -lt 28) { Warn 'Нужен Android 9 и новее.'; return }
+  if ($Script:Info.Sdk -lt 28) { Warn "Нужен Android 9 и новее. $(Get-RouterDnsHint)"; return }
   $before = Get-DnsState
   if (Test-AdGuardDns $before) {
     Say "  Сейчас включён AdGuard DNS."
-    if (Confirm 'Выключить?' $false) {
-      $was = Get-DnsBefore
-      if ($was -and -not (Test-AdGuardDns $was)) { Set-Dns $was; Ok "AdGuard DNS выключен, вернул как было: $(Get-DnsTitle $was)" }
-      else { Set-Dns $Script:DefaultDns; Ok 'Частный DNS выключен' }
-      Sh "rm -f $($Script:TvDnsBefore)" | Out-Null
-    }
+    if (Confirm 'Выключить?' $false) { Disable-AdGuardDns }
     return
   }
   Say '  AdGuard DNS режет рекламу и трекеры в приложениях. Рекламу внутри YouTube не убирает — для неё SmartTube.' 'DarkGray'
@@ -1181,15 +1270,19 @@ function Get-BundledLauncherApk {
 }
 
 function Get-FocusedActivity {
-  $out = Sh 'dumpsys activity activities' -RequireConnection
+  $out = Sh 'dumpsys activity activities'
   $line = ($out -split "`n" | Where-Object { $_ -match 'topResumedActivity|mResumedActivity|mFocusedApp' } | Select-Object -First 1)
   return "$line"
 }
 
 function Test-HomeOpens([string]$Pkg) {
-  Sh 'input keyevent KEYCODE_HOME' -RequireConnection | Out-Null
-  Start-Sleep -Seconds 3
-  return ((Get-FocusedActivity) -match [regex]::Escape($Pkg))
+  Sh 'input keyevent KEYCODE_HOME' | Out-Null
+  # На медленном ТВ новый главный экран в первый раз открывается дольше трёх секунд
+  foreach ($pause in 3, 2, 2) {
+    Start-Sleep -Seconds $pause
+    if ((Get-FocusedActivity) -match [regex]::Escape($Pkg)) { return $true }
+  }
+  return $false
 }
 
 function Invoke-Launcher {
@@ -1219,10 +1312,17 @@ function Set-TvLauncher {
     if (-not (Install-Apk $apk $name)) { return }
   }
 
-  $component = (Sh "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME -p $package" -RequireConnection) -split "`n" |
+  if ($Script:Info.Sdk -lt 24) {
+    # Назначить главный экран командой можно с Android 7. Раньше система сама спрашивает по кнопке «Домой»
+    Warn "Android $($Script:Info.Android) не умеет назначать главный экран по ADB: это делается на самом телевизоре."
+    Say "  Нажмите «Домой» на пульте. Если ТВ спросит, чем открывать, выберите $name и «Всегда». Не спросил — прошивка закрепила свой экран, и $name открывается только из списка приложений." 'White'
+    return
+  }
+
+  $component = (Sh "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME -p $package") -split "`n" |
     ForEach-Object { $_.Trim() } | Where-Object { $_.StartsWith("$package/") -and $_ -match '^[\w.]+/[\w.$]+$' } | Select-Object -Last 1
   if (-not $component) { Fail "Не нашёл экран лаунчера — откройте $name вручную один раз и запустите пункт снова."; return }
-  $out = Sh "cmd package set-home-activity $component" -RequireConnection
+  $out = Sh "cmd package set-home-activity $component"
   if ($out -notmatch 'Success') { Warn "set-home-activity: $out" }
 
   if (Test-HomeOpens $package) {
@@ -1266,20 +1366,32 @@ function Set-TvLauncher {
 
   # Пакет-владелец сохранённой сети Wi-Fi при отключении удаляет её — ТВ отвалится от Wi-Fi и ADB.
   # Лаунчер и его парные пакеты отключаются только все вместе, поэтому при любой помехе отменяем всё.
-  $wifiOwners = Sh "dumpsys wifi | grep -o 'cname=[^ ]*'" -RequireConnection
+  $wifiOwners = Sh "dumpsys wifi | grep -o 'cname=[^ ]*'"
   $owners = @($stock | Where-Object { $wifiOwners -match [regex]::Escape($_.id) })
   if ($owners.Count) {
     Warn "$(($owners | ForEach-Object { $_.id }) -join ', ') владеет сохранённой сетью Wi-Fi: после отключения ТВ потеряет Wi-Fi."
     Say '    Настройки → Сеть → «Забыть сеть», подключитесь к ней заново и запустите этот пункт ещё раз.' 'DarkGray'
     return
   }
-  $toDisable = $stock
-  Disable-Packages $toDisable -RequireConnection | Out-Null
-  if (Test-HomeOpens $package) { Ok "Готово: «Домой» открывает $name." }
-  else {
-    Fail 'Не помогло. Возвращаю штатный лаунчер.'
-    foreach ($e in $toDisable) { Sh "pm enable $($e.id)" -RequireConnection | Out-Null }
-  }
+  # Сначала парные пакеты, лаунчер последним: launcherx без setupwraith уводит ТВ в перезагрузку по кругу,
+  # а наоборот безопасно. Если связь оборвётся посередине, телевизор останется со штатным экраном.
+  $toDisable = @($stock | Where-Object { -not $_.launcher }) + @($stock | Where-Object { $_.launcher })
+  Disable-Packages $toDisable | Out-Null
+  $still = @(Get-StillEnabled $toDisable)
+  if (-not $still.Count -and (Test-HomeOpens $package)) { Ok "Готово: «Домой» открывает $name."; return }
+  Fail 'Не помогло. Возвращаю штатный лаунчер.'
+  foreach ($e in $stock) { Sh "pm enable $($e.id)" | Out-Null }
+  $ids = @($stock | ForEach-Object { $_.id })
+  $back = @(Get-StillEnabled $stock | ForEach-Object { $_.id })
+  $lost = @($ids | Where-Object { $back -cnotcontains $_ })
+  if ($lost.Count) { Fail "Не подтверждено включение: $($lost -join ', '). Выберите «Вернуть как было»."; return }
+  Remove-RestoreLog $ids
+  Ok 'Штатные пакеты снова включены.'
+}
+
+function Get-StillEnabled($Entries) {
+  $off = @((Sh 'pm list packages -d') -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() })
+  return @($Entries | Where-Object { $off -cnotcontains $_.id })
 }
 
 # ─── Отчёт ───────────────────────────────────────────────────────────────
@@ -1305,10 +1417,21 @@ function Get-TvReport {
     @((Sh $Command) -split "`n" | ForEach-Object { ($_ -replace '^package:', '').Trim() } | Where-Object { $_ -and $_ -notmatch '[\s:]' })
   }
   $system = @(& $packages 'pm list packages -s')
-  $third = @(& $packages 'pm list packages -3').Count
+  $third = @(& $packages 'pm list packages -3')
+  # Приложения человека в отчёт не идут, даже если он отключил их через ЧистыйТВ. Свои — называем
+  $own = @($Script:LauncherPackage, $Script:LegacyLauncherPackage, $Script:HappPackage, $Script:GboardPackage, $Script:LeanKeyPackage) + $Script:SmartTubePackages
+  $personal = @($third | Where-Object { $own -cnotcontains $_ })
+  $names = {
+    param($List)
+    $shown = @($List | Where-Object { $_ -and $personal -cnotcontains $_ })
+    $hidden = @($List | Where-Object { $_ -and $personal -ccontains $_ }).Count
+    if (-not $hidden) { if ($shown.Count) { $shown -join ', ' } else { 'ничего' } }
+    elseif ($shown.Count) { "$($shown -join ', ') и ещё $hidden из ваших приложений" }
+    else { "$hidden из ваших приложений" }
+  }
   $known = @($Script:Db.packages | ForEach-Object { $_.id })
-  $unknown = @($system | Where-Object { $known -notcontains $_ } | Sort-Object)
-  $off = @($now.Disabled | Where-Object { $system -contains $_ } | Sort-Object)
+  $unknown = @($system | Where-Object { $known -cnotcontains $_ } | Sort-Object)
+  $off = @($now.Disabled | Where-Object { $system -ccontains $_ } | Sort-Object)
   # Сторонний главный экран называем только свой: остальные — выбор человека
   $homes = {
     param([string]$Command)
@@ -1322,14 +1445,21 @@ function Get-TvReport {
   $dnsNow = Get-DnsState
   $dns = if (Test-AdGuardDns $dnsNow) { 'AdGuard DNS' } elseif ($dnsNow.Mode -eq 'hostname') { 'свой частный DNS' } else { Get-DnsTitle $dnsNow }
   $platforms = @(Get-Platforms | ForEach-Object { $_.name })
-  $names = @($now.Manufacturer, $now.Model | Where-Object { $_ -and $_ -ne 'unknown' })
+  $tvName = @($now.Manufacturer, $now.Model | Where-Object { $_ -and $_ -ne 'unknown' })
   $journal = @(Get-RestorePackages)
   $none = { param($List) if (@($List).Count) { @($List) -join ', ' } else { 'ничего' } }
   $versionLine = "- **Собран:** скрипт $($Script:Version)"
   $androidLine = "- **Android:** $($now.Android) (SDK $($now.Sdk)), $($now.AbiList)"
   $platformLine = "- **Платформа:** $(if ($platforms.Count) { $platforms -join ', ' } else { 'не распознана' })"
   $dnsLine = "- **Частный DNS:** $dns"
-  $problems = @($Script:Problems | Select-Object -Last 15 | ForEach-Object { Protect-ReportLine $_ })
+  $homeLine = "- **Главный экран:** $(if ($current) { $current } else { 'не определён' })"
+  $homesLine = "- **Кандидаты:** $(if (@($candidates).Count) { @($candidates) -join ', ' } else { 'нет данных' })"
+  $journalLine = "- **Отключил ЧистыйТВ:** $(& $names $journal)"
+  $problems = @($Script:Problems | Select-Object -Last 15 | ForEach-Object {
+      $line = Protect-ReportLine $_
+      foreach ($p in $personal) { $line = $line.Replace($p, '<приложение>') }
+      $line
+    })
   if (-not $problems.Count) { $problems = @('ошибок в этом запуске нет') }
   $head = @(
     '### Отчёт о телевизоре', ''
@@ -1339,24 +1469,25 @@ function Get-TvReport {
     "- **Сборка:** $(Sh 'getprop ro.build.fingerprint')"
     "- **Чип:** $(Sh 'getprop ro.board.platform') / $(Sh 'getprop ro.hardware')"
     $platformLine
-    "- **Главный экран:** $(if ($current) { $current } else { 'не определён' })"
-    "- **Кандидаты:** $(if (@($candidates).Count) { @($candidates) -join ', ' } else { 'нет данных' })"
-    "- **Приложения:** всего $($now.Installed.Count), системных $($system.Count), сторонних $third"
+    $homeLine
+    $homesLine
+    "- **Приложения:** всего $($now.Installed.Count), системных $($system.Count), сторонних $($third.Count)"
     $dnsLine
-    "- **Отключил ЧистыйТВ:** $(& $none $journal)"
+    $journalLine
     "- **Отключено на ТВ:** $(& $none $off)"
   )
   # Отключал ЧистыйТВ, назад не возвращали, а пакет снова включён: его включила прошивка или магазин
-  $back = @($journal | Where-Object { $now.Installed -contains $_ -and $now.Disabled -notcontains $_ })
-  if ($back.Count) { $head += "- **Включились снова (не через ЧистыйТВ):** $($back -join ', ')" }
+  $back = @($journal | Where-Object { $now.Installed -ccontains $_ -and $now.Disabled -cnotcontains $_ })
+  if ($back.Count) { $head += "- **Включились снова (не через ЧистыйТВ):** $(& $names $back)" }
   $head += @('', '**Что не получилось:**') + @($problems | ForEach-Object { "- $_" })
   $tail = @('', "**Системные пакеты не из базы ($($unknown.Count)):**", '', '```text') + $unknown + @('```')
   $ask = @('', '**Что случилось:** (опишите своими словами)')
   return [pscustomobject]@{
-    Title = "Отчёт: $(if ($names.Count) { $names -join ' ' } else { 'Телевизор' }), Android $($now.Android)"
+    Title = "Отчёт: $(if ($tvName.Count) { $tvName -join ' ' } else { 'Телевизор' }), Android $($now.Android)"
     Full  = ($head + $tail + $ask) -join "`n"
     Short = ($head + $ask) -join "`n"
-    Summary = @($versionLine, $androidLine, $platformLine, $dnsLine, "- **Последнее сообщение:** $($problems[-1])")
+    # Чаще всего доходит только краткий отчёт: главный экран и отключённое в нём нужнее всего
+    Summary = @($versionLine, $androidLine, $platformLine, $dnsLine, "- **Последнее сообщение:** $($problems[-1])", $homeLine, $journalLine, $homesLine)
   }
 }
 
@@ -1434,18 +1565,36 @@ function Show-Menu {
     Say '  6. Отчёт о телевизоре (что-то не получилось? соберёт данные для разработчика)'
     Say '  7. Клавиатура: Gboard или LeanKey вместо штатной'
     Say '  0. Выход'
-    switch (Ask 'Пункт' '1') {
-      '1' { Invoke-Clean }
-      '2' { Invoke-YouTube }
-      '3' { Invoke-Launcher }
-      '4' { Invoke-Dns }
-      '5' { Invoke-Restore }
-      '6' { Invoke-Report }
-      '7' { Invoke-Keyboard }
-      '0' { return }
-      default { Warn 'Нет такого пункта' }
+    $item = Ask 'Пункт' '1'
+    if ($item -eq '0') { return }
+    try {
+      switch ($item) {
+        '1' { Invoke-Clean }
+        '2' { Invoke-YouTube }
+        '3' { Invoke-Launcher }
+        '4' { Invoke-Dns }
+        '5' { Invoke-Restore }
+        '6' { Invoke-Report }
+        '7' { Invoke-Keyboard }
+        default { Warn 'Нет такого пункта' }
+      }
+    } catch [IO.IOException] { Fail $_.Exception.Message }
+    if (-not (Update-TvInfo)) { return }
+  }
+}
+
+# Перечитать сведения о ТВ. Связь пропала — предложить подключиться снова, а не падать со стектрейсом
+function Update-TvInfo {
+  $target = $Script:Serial
+  while ($true) {
+    try { $Script:Info = Get-TvInfo; return $true }
+    catch [IO.IOException] {
+      Warn 'Связи с телевизором нет.'
+      if ($Yes -or -not (Confirm 'Подключиться снова?')) { return $false }
+      Connect-Tv $target | Out-Null
+      # Без адреса adb взял бы любое другое подключённое устройство
+      $Script:Serial = $target
     }
-    $Script:Info = Get-TvInfo
   }
 }
 
@@ -1464,21 +1613,23 @@ function Main {
   Invoke-Adb start-server | Out-Null
   if (-not (Select-Tv)) { return }
 
-  $Script:Info = Get-TvInfo
-  $Script:Db = Load-Db
-  Show-Info
+  try {
+    $Script:Info = Get-TvInfo
+    $Script:Db = Load-Db
+    Show-Info
 
-  switch ($Action) {
-    'menu' { Show-Menu }
-    'clean' { Invoke-Clean }
-    'restore' { Invoke-Restore }
-    'youtube' { Invoke-YouTube }
-    'launcher' { Invoke-Launcher }
-    'keyboard' { Invoke-Keyboard }
-    'dns' { Invoke-Dns }
-    'report' { Invoke-Report }
-    'info' { }
-  }
+    switch ($Action) {
+      'menu' { Show-Menu }
+      'clean' { Invoke-Clean }
+      'restore' { Invoke-Restore }
+      'youtube' { Invoke-YouTube }
+      'launcher' { Invoke-Launcher }
+      'keyboard' { Invoke-Keyboard }
+      'dns' { Invoke-Dns }
+      'report' { Invoke-Report }
+      'info' { }
+    }
+  } catch [IO.IOException] { Fail $_.Exception.Message }
   Show-Finish
 }
 

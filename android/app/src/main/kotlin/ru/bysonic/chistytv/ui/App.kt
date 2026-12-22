@@ -9,6 +9,8 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalView
 import ru.bysonic.chistytv.MainViewModel
 import ru.bysonic.chistytv.Screen
 
@@ -20,6 +22,12 @@ private val depth = mapOf(
 @Composable
 fun ChistyApp(vm: MainViewModel, finish: () -> Unit) {
   BackHandler { if (!vm.back()) finish() }
+  // Пока идёт работа с телевизором, экран не гаснет: с погасшим телефон усыпляет Wi-Fi, и передача APK рвётся
+  val view = LocalView.current
+  DisposableEffect(vm.busy) {
+    view.keepScreenOn = vm.busy
+    onDispose { view.keepScreenOn = false }
+  }
   AppBackground {
     AnimatedContent(
       targetState = vm.screen,

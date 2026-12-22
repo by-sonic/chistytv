@@ -147,6 +147,45 @@ class RealTvTest {
     assertEquals(text, TvSession.HappResult.Sent, s.sendHappSubscription("https://example.com/sub/chistytv-test"))
   }
 
+  /** Журнал на настоящих pm и sh: обрыв связи, отказ, откат и отмена. Пакет — заставка, она есть в любом образе */
+  @Test
+  fun `журнал отката переживает обрыв связи`() {
+    val pkg = "com.android.dreams.basic"
+    val s = session()
+    assumeTrue("только на эмуляторе", s.adb.shell("getprop ro.kernel.qemu") == "1")
+    assumeTrue("нет $pkg", pkg in s.info.installed)
+    s.adb.shell("rm -rf ${TvStore.TV_DIR}")
+    val one = Db(packages = listOf(PackageEntry(id = pkg, action = "disable", title = "Заставка"), PackageEntry(id = "com.no.such.pkg", action = "disable", title = "Нет такого")))
+    val root = Files.createTempDirectory("chistytv-journal").toFile()
+    fun on(adb: Adb) = TvSession(adb, one, root, ApkCache(File(root, "apk"), HttpNet()), HttpNet(), Output { lines += it; println("  ${it.tone} ${it.text}") })
+    fun off() = TvInfo.parsePackages(s.adb.shell("pm list packages -d"))
+    try {
+      val lossy = object : Adb by s.adb {
+        override fun shell(command: String): String = s.adb.shell(command).also { if (command.startsWith("pm disable-user")) throw java.io.IOException("обрыв") }
+      }
+      assertTrue(runCatching { on(lossy).disable(one.packages.take(1)) }.isFailure)
+      assertTrue("ТВ успел отключить", pkg in off())
+      on(s.adb).restore()
+      assertTrue(text, pkg !in off())
+
+      // Отказ на несуществующем пакете в журнал не попадает, отключённый — в обоих журналах
+      val t = on(s.adb)
+      t.disable(one.packages)
+      assertEquals(pkg, s.adb.shell("cat ${TvStore.TV_JOURNAL}"))
+      assertEquals(listOf(pkg), t.store.recorded())
+      // Невключённое остаётся в новом журнале, прежний отложен
+      t.store.archiveJournal(listOf(pkg, "com.second.left"))
+      assertEquals("$pkg\ncom.second.left", s.adb.shell("cat ${TvStore.TV_JOURNAL}"))
+      t.store.forgetEverywhere(listOf(pkg))
+      assertEquals(listOf("com.second.left"), t.store.recorded())
+      t.store.forgetEverywhere(listOf("com.second.left"))
+      assertEquals("", s.adb.shell("cat ${TvStore.TV_JOURNAL} 2>/dev/null"))
+    } finally {
+      s.adb.shell("pm enable $pkg")
+      s.adb.shell("rm -rf ${TvStore.TV_DIR}")
+    }
+  }
+
   /** LeanKey с GitHub ставится и включается настоящим ime set, «Вернуть как было» отдаёт клавиатуру обратно */
   @Test
   fun `клавиатура LeanKey и откат`() {

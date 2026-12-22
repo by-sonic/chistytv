@@ -422,10 +422,10 @@ fun RestoreScreen(vm: MainViewModel) {
   val r = vm.restoreResult
   ActionScaffold("Вернуть как было", vm, bottom = {
     if (r != null) PrimaryButton("Готово", { vm.back() }, Modifier.fillMaxWidth(), Icons.Rounded.CheckCircle)
-    else PrimaryButton("Включить всё обратно", { vm.runRestore() }, Modifier.fillMaxWidth(), Icons.Rounded.Replay, enabled = (vm.journal.isNotEmpty() || vm.ourHome || vm.ourKeyboard) && !vm.busy, loading = vm.busy)
+    else PrimaryButton("Включить всё обратно", { vm.runRestore() }, Modifier.fillMaxWidth(), Icons.Rounded.Replay, enabled = vm.restorableKnown && (vm.journal.isNotEmpty() || vm.ourHome || vm.ourKeyboard || vm.ourDns) && !vm.busy, loading = vm.busy)
   }) {
     Intro("Включу всё, что отключал ЧистыйТВ — с этого телефона, с другого или скриптом с компьютера: журнал хранится и на самом телевизоре.")
-    if (r == null && !vm.busy) {
+    if (r == null && !vm.busy && vm.restorableKnown) {
       if (vm.ourHome) {
         Hint("Кнопка «Домой» открывает главный экран ЧистогоТВ. Верну штатный, а новый останется в списке приложений.")
         Spacer(Modifier.height(10.dp))
@@ -434,7 +434,11 @@ fun RestoreScreen(vm: MainViewModel) {
         Hint("Клавиатуру по умолчанию менял ЧистыйТВ. Верну прежнюю, а новая останется установленной.")
         Spacer(Modifier.height(10.dp))
       }
-      if (vm.journal.isEmpty()) { if (!vm.ourHome && !vm.ourKeyboard) Hint("ЧистыйТВ на этом телевизоре ещё ничего не отключал.") }
+      if (vm.ourDns) {
+        Hint("AdGuard DNS включал ЧистыйТВ. Верну настройку DNS, которая была до него.")
+        Spacer(Modifier.height(10.dp))
+      }
+      if (vm.journal.isEmpty()) { if (!vm.ourHome && !vm.ourKeyboard && !vm.ourDns) Hint("ЧистыйТВ на этом телевизоре ещё ничего не отключал.") }
       else {
         SectionTitle("Отключено ЧистымТВ (${vm.journal.size})")
         Panel(Modifier.fillMaxWidth()) {
@@ -443,7 +447,7 @@ fun RestoreScreen(vm: MainViewModel) {
       }
       Spacer(Modifier.height(14.dp))
     }
-    LogPanel(if (r == null && !vm.busy) emptyList() else vm.log, vm.busy)
+    LogPanel(if (r == null && !vm.busy && vm.restorableKnown) emptyList() else vm.log, vm.busy)
     Spacer(Modifier.height(16.dp))
   }
 }

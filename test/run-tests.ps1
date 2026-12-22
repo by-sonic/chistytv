@@ -233,10 +233,10 @@ $s | ConvertTo-Json -Depth 5 | Set-Content $tv -Encoding UTF8
 $out = Run @('-Action', 'launcher', '-Yes')
 Check 'Android 7: сохранён LTvLauncher, встроенный APK не отправлялся' ((State $tv).home -eq 'com.leanbitlab.ltvL/com.leanbitlab.ltvL.MainActivity' -and -not (State $tv).pushed_file -and $out -match 'открывает LTvLauncher') $out
 
-$tv = New-Tv ($installed + @('com.gathin.tvhome', 'com.test.stock', 'com.test.wraith')) @{ disconnect_on = 'pm disable-user --user 0 com.test.stock' }
+$tv = New-Tv ($installed + @('com.gathin.tvhome', 'com.test.stock', 'com.test.wraith')) @{ disconnect_on = 'pm disable-user --user 0 com.test.wraith' }
 $out = RunWithInput "n`ny`n" @('-Action', 'launcher')
 $commands = Get-Content "$tv.log" -Raw -Encoding UTF8
-Check 'разрыв ADB во время замены: остановка без второго отключения и ложного вывода о прошивке' ($out -match 'Связь с телевизором потеряна' -and $out -notmatch 'Прошивка не даёт отключать пакеты' -and $commands -notmatch 'disable-user --user 0 com.test.wraith') $out
+Check 'разрыв ADB во время замены: остановка без второго отключения и ложного вывода о прошивке' ($out -match 'Связь с телевизором потеряна' -and $out -notmatch 'Прошивка не даёт отключать пакеты' -and $commands -notmatch 'disable-user --user 0 com.test.stock') $out
 
 # 11. ТВ ждёт подтверждения отладки — это не ошибка, ждём и подключаемся
 $tv = New-Tv $installed @{ auth_pending = $true }
@@ -384,7 +384,9 @@ function New-SignedApk([string]$Path, [byte[]]$Cert) {
   [IO.File]::WriteAllBytes($Path, [byte[]]($block + $eocd))
 }
 $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src\main.ps1'), [ref]$null, [ref]$null)
-. ([scriptblock]::Create(($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-ApkCertHashes' }, $false) | Select-Object -First 1).Extent.Text))
+foreach ($n in 'Get-ApkSigners', 'Get-ApkCertHashes') {
+  . ([scriptblock]::Create(($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $false) | Select-Object -First 1).Extent.Text))
+}
 $cert = [Text.Encoding]::ASCII.GetBytes('test certificate')
 $signed = Join-Path $tmp 'signed.apk'
 New-SignedApk $signed $cert
@@ -442,7 +444,7 @@ Check 'клавиатура: прошивка не даёт сменить — �
 # 14б. Проверка файла Gboard: пакет, BUNDLE, подпись Google
 & {
   Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-  foreach ($n in 'Get-ApkCertHashes', 'Get-ApkV1Certs', 'Test-GboardApk') {
+  foreach ($n in 'Get-ApkSigners', 'Get-ApkCertHashes', 'Get-ApkV1Certs', 'Test-GboardApk') {
     . ([scriptblock]::Create(($ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $n }, $false) | Select-Object -First 1).Extent.Text))
   }
   $Script:GboardPackage = 'com.google.android.inputmethod.latin'
@@ -463,6 +465,154 @@ Check 'клавиатура: прошивка не даёт сменить — �
   Check 'Gboard: мусор не проходит' ((Test-GboardApk $junk) -match 'это не APK')
   if ($env:CHISTYTV_IT_GBOARD) { Check 'Gboard: настоящий APK Google проходит' ($null -eq (Test-GboardApk $env:CHISTYTV_IT_GBOARD)) }
 }
+
+# 15. Проверка в декабре 2026: каждый случай сначала падал на версии 0.2.13
+function Clear-Work { Get-ChildItem (Join-Path $tmp 'work') -Recurse -Filter 'disabled-by-chistytv.txt' -ErrorAction SilentlyContinue | Remove-Item -Force }
+function Local-Journal { $f = Get-ChildItem (Join-Path $tmp 'work') -Recurse -Filter 'disabled-by-chistytv.txt' -ErrorAction SilentlyContinue | Select-Object -First 1; if ($f) { @(Get-Content $f.FullName -Encoding UTF8 | Where-Object { $_ }) -join ',' } else { '' } }
+function Set-Sdk([string]$Path, [string]$Sdk, [string]$Android) { $s = State $Path; $s.props.'ro.build.version.sdk' = $Sdk; $s.props.'ro.build.version.release' = $Android; $s | ConvertTo-Json -Depth 5 | Set-Content $Path -Encoding UTF8 }
+
+# 15а. #47: на ТВ стоит ru.sberdevices.tv, в базе — ru.sberdevices.TV. Это разные пакеты
+$tv = New-Tv @('ru.sberdevices.starlauncher', 'ru.sberdevices.tv', 'ru.sberdevices.music')
+$db0 = $data; $data = Join-Path $root 'data\packages.json'
+$out = RunWithInput "1,2`n" @('-Action', 'clean')
+$data = $db0
+Check 'имена пакетов сравниваются с учётом регистра' ($out -notmatch 'sberdevices\.TV' -and $out -notmatch 'Unknown package' -and (@((State $tv).disabled) -join ',') -eq 'ru.sberdevices.music') $out
+
+# 15б. Связь пропала сразу после отключения: ТВ команду выполнил, ответа нет
+Clear-Work
+$tv = New-Tv $installed @{ disconnect_after = "^pm disable-user --user 0 $([regex]::Escape($safe[0]))$"; comes_back = $true }
+$out = Run @('-Action', 'clean', '-Yes')
+Check 'обрыв посреди чистки: не «прошивка не даёт» и не «готово»' ($out -match 'связь с телевизором потеряна' -and $out -notmatch 'Прошивка не даёт' -and $out -notmatch 'Готово') $out
+$out = Run @('-Action', 'restore', '-Yes')
+Check 'обрыв посреди чистки: откат знает об отключённом пакете' (@((State $tv).disabled | Where-Object { $_ }).Count -eq 0) $out
+
+# 15в. Связь пропала до отката: журнал на месте, стектрейса нет
+Clear-Work
+$tv = New-Tv $installed
+Run @('-Action', 'clean', '-Yes') | Out-Null
+$before = Local-Journal
+Set-State $tv 'disconnect_after' '^pm enable '
+$out = Run @('-Action', 'restore', '-Yes')
+Check 'обрыв посреди отката: журнал цел' ($before -and (Local-Journal) -eq $before -and $out -match 'Связь с телевизором потеряна' -and $out -notmatch 'приложения включены') $out
+
+# 15г. Связь пропала, когда журнал откладывался: невключённое не забыто
+Clear-Work
+$tv = New-Tv $installed
+Run @('-Action', 'clean', '-Yes') | Out-Null
+Set-State $tv 'refuse_enable' @($safe[0])
+Set-State $tv 'disconnect_after' '^mv '
+$out = Run @('-Action', 'restore', '-Yes')
+Check 'обрыв при записи журнала: невключённое осталось в нём' ((Local-Journal) -eq $safe[0]) "$(Local-Journal) $out"
+
+# 15д. Меню: связь пропала — предлагаем подключиться снова, а не падаем
+Clear-Work
+$tv = New-Tv $installed @{ disconnect_after = '^pm disable-user'; comes_back = $true }
+$out = RunWithInput "1`ny`ny`n0`n" @('-Action', 'menu')
+Check 'меню переживает обрыв и подключается снова' ($out -match 'Связи с телевизором нет' -and ([regex]::Matches($out, 'Подключено: ')).Count -eq 2 -and ([regex]::Matches($out, 'Что делаем')).Count -eq 2 -and $out -match 'Напоследок') $out
+
+# 15е. «Вернуть как было» возвращает и DNS, но не трогает AdGuard, который человек настроил сам
+Clear-Work
+$tv = New-Tv $installed @{ dns_mode = 'hostname'; dns_spec = 'dns.google' }
+Run @('-Action', 'dns', '-Yes') | Out-Null
+$out = Run @('-Action', 'restore', '-Yes')
+Check 'откат вернул DNS' ((State $tv).dns_spec -eq 'dns.google' -and $out -notmatch 'нет журнала') $out
+$tv = New-Tv $installed @{ dns_mode = 'hostname'; dns_spec = 'dns.adguard-dns.com' }
+Run @('-Action', 'restore', '-Yes') | Out-Null
+Check 'откат не трогает свой AdGuard DNS' ((State $tv).dns_spec -eq 'dns.adguard-dns.com')
+
+# 15ж. Жёсткий способ: парный пакет защищён — лаунчер без него не оставляем, журнал чист
+$hard = $installed + @('com.gathin.tvhome', 'com.test.stock', 'com.test.wraith')
+$tv = New-Tv $hard @{ protected = @('com.test.wraith') }
+$out = RunWithInput "n`ny`n" @('-Action', 'launcher')
+Check 'парный пакет не отключился — всё возвращено' (@((State $tv).disabled | Where-Object { $_ }).Count -eq 0 -and $out -match 'снова включены' -and $out -notmatch 'Готово' -and -not (Local-Journal) -and -not "$((State $tv).tv_journal)".Trim()) $out
+$tv = New-Tv $hard @{ refuse_enable = @('com.test.stock'); protected = @('com.test.wraith') }
+$out = RunWithInput "n`ny`n" @('-Action', 'launcher')
+Check 'штатный экран не включился — говорим прямо' ($out -match 'Не подтверждено включение: com\.test\.stock' -and $out -notmatch 'снова включены') $out
+Clear-Work
+$tv = New-Tv $hard @{ disconnect_after = '^pm disable-user' }
+$out = RunWithInput "n`ny`n" @('-Action', 'launcher')
+Check 'обрыв посреди жёсткого способа: отключён только парный пакет' ((@((State $tv).disabled | Where-Object { $_ }) -join ',') -eq 'com.test.wraith') $out
+
+# 15з. Медленный ТВ: главный экран и клавиатура появляются не сразу
+$tv = New-Tv ($installed + @('com.gathin.tvhome')) @{ home_works = $true; home_slow = 1 }
+$out = Run @('-Action', 'launcher', '-Yes')
+Check 'медленный главный экран дождались' ($out -match 'открывает CleanYourTV Launcher') $out
+$tv = New-Tv ($installed + @('ru.yandex.androidkeyboard.tv', $leanKey)) @{ ime_late = 2 }
+$out = Run @('-Action', 'keyboard', '-Yes', '-GboardApk', $noGboard)
+Check '#54: клавиатуру, которую система увидела не сразу, дождались' ((State $tv).ime -like "$leanKey/*") $out
+
+# 15и. Android 6 (#57): нет ни частного DNS, ни утилиты cmd
+$tv = New-Tv $installed @{ refuse = $true }; Set-Sdk $tv '23' '6.0'
+$out = Run @('-Action', 'clean', '-Yes')
+Check 'Android 6: вместо пункта «DNS» советуем роутер' ($out -match 'в роутере' -and $out -notmatch 'пункт меню «DNS»') $out
+$tv = New-Tv ($installed + @('com.leanbitlab.ltvL')); Set-Sdk $tv '23' '6.0'
+$out = Run @('-Action', 'launcher', '-Yes')
+Check 'Android 6: главный экран выбирают кнопкой «Домой»' ($out -match 'Android 6\.0 не умеет' -and $out -notmatch 'запустите пункт снова') $out
+
+# 15к. Откат не назначает главным заводское меню и не включает Mi TV+, отключённый человеком
+Clear-Work
+$ours = 'com.gathin.tvhome'
+$tv = New-Tv @($ours, 'com.duokan.factorytest', 'com.mitv.tvhome', 'com.mitv.tvhome.mitvplus') @{
+  third_party = @($ours); home = "$ours/.MainActivity"; disabled = @('com.mitv.tvhome.mitvplus')
+  home_apps = @('com.duokan.factorytest/.FactoryLauncher', 'com.mitv.tvhome/.MainActivity', "$ours/.MainActivity")
+}
+$out = Run @('-Action', 'restore', '-Yes') $releaseDb
+Check 'откат: заводское меню не стало главным экраном' ((State $tv).home -eq 'com.mitv.tvhome/.MainActivity') $out
+Check 'откат: Mi TV+ остался отключён' ((@((State $tv).disabled) -join ',') -eq 'com.mitv.tvhome.mitvplus') $out
+
+# 15л. Отчёт: приложения человека не называем, краткий отчёт несёт главный экран
+Clear-Work
+$tv = New-Tv ($installed + @('ru.ivi.client')) @{ third_party = @('ru.ivi.client'); tv_journal = "$($safe[0])`nru.ivi.client`n"; home_apps = @('com.test.stock/.Home') }
+$out = Run @('-Action', 'report', '-Yes')
+$rep = Get-ChildItem (Join-Path $tmp 'work') -Recurse -Filter 'report-*.md' | Sort-Object LastWriteTime | Select-Object -Last 1
+$text = [IO.File]::ReadAllText($rep.FullName, [Text.Encoding]::UTF8)
+Check 'отчёт: приложение человека не названо' ($text -notmatch 'ru\.ivi\.client' -and $text -match 'и ещё 1 из ваших приложений' -and $text -match [regex]::Escape($safe[0])) $text
+
+# 15м. SmartTube и Happ лежат под постоянным именем: сохранённый файл не выдаём за свежий
+$WorkDir = Join-Path $tmp 'fresh'
+$cacheDir = Join-Path $WorkDir 'apk'
+New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+$old = Join-Path $cacheDir 'smarttube-smarttube_stable.apk'
+[IO.File]::WriteAllText($old, 'старая')
+& {
+  function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) { if ($deny) { throw 'offline' }; [IO.File]::WriteAllText($OutFile, 'новая') }
+  $src = { [pscustomobject]@{ Name = 'smarttube_stable.apk'; Url = 'https://x/y.apk'; Fresh = $true } }
+  $deny = $true
+  $got = Get-ApkFile 'smarttube' $src
+  Check 'без сети — сохранённая сборка цела' ((Get-Content $got -Raw -Encoding UTF8).Trim() -eq 'старая')
+  $deny = $false
+  $got = Get-ApkFile 'smarttube' $src
+  Check 'с сетью — свежая сборка вместо сохранённой' ((Get-Content $got -Raw -Encoding UTF8).Trim() -eq 'новая')
+}
+Check 'SmartTube и Happ помечены как обновляемые на месте' (([regex]::Matches($src, 'Fresh = \$true')).Count -eq 2)
+
+# 15н. Подпись: сертификат издателя не там, куда смотрит Android, — не подпись
+function New-SchemeApk([string]$Path, $Schemes) {
+  $u32 = { param($v) [BitConverter]::GetBytes([uint32]$v) }
+  $u64 = { param($v) [BitConverter]::GetBytes([uint64]$v) }
+  $pairs = [byte[]]@()
+  foreach ($s in $Schemes) {
+    $certs = [byte[]]@(); foreach ($c in $s.Certs) { $certs += (& $u32 $c.Length) + $c }
+    $signed = (& $u32 0) + (& $u32 $certs.Length) + $certs
+    $signer = (& $u32 $signed.Length) + $signed
+    $seq = (& $u32 $signer.Length) + $signer
+    $value = (& $u32 $seq.Length) + $seq
+    $pairs += (& $u64 (4 + $value.Length)) + (& $u32 $s.Id) + $value
+  }
+  $size = $pairs.Length + 24
+  $block = (& $u64 $size) + $pairs + (& $u64 $size) + [Text.Encoding]::ASCII.GetBytes('APK Sig Block 42')
+  $eocd = [byte[]](0x50, 0x4b, 5, 6) + (New-Object byte[] 12) + (& $u32 $block.Length) + (New-Object byte[] 2)
+  [IO.File]::WriteAllBytes($Path, [byte[]]($block + $eocd))
+}
+$stranger = [Text.Encoding]::ASCII.GetBytes('stranger')
+$v2 = 0x7109871a; $v3 = 4031998144
+$scheme = Join-Path $tmp 'scheme.apk'
+New-SchemeApk $scheme @(@{ Id = $v2; Certs = @(, $cert) }, @{ Id = $v3; Certs = @(, $cert) })
+Check 'подпись: v2 и v3 издателя проходят' (@(Get-ApkCertHashes $scheme) -contains $want)
+New-SchemeApk $scheme @(@{ Id = $v2; Certs = @(, $cert) }, @{ Id = $v3; Certs = @(, $stranger) })
+Check 'подпись: издатель в v2 не прикрывает чужую v3' (@(Get-ApkCertHashes $scheme) -notcontains $want)
+New-SchemeApk $scheme @(@{ Id = $v2; Certs = @($stranger, $cert) })
+Check 'подпись: издатель вторым в списке не считается' (@(Get-ApkCertHashes $scheme) -notcontains $want)
 
 # 13. Запуск «irm | iex»: загрузчик без BOM и только ASCII, иначе PowerShell не поймёт блок param
 $launcher = [IO.File]::ReadAllBytes($script)

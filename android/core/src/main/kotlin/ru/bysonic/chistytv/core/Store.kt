@@ -18,25 +18,55 @@ class TvStore(root: File, info: TvInfo, private val adb: Adb, private val now: (
 
   private fun stamp() = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(now())
 
-  fun record(pkg: String) {
+  /**
+   * Собираемся отключить пакет: запись в журнал на телефоне делаем до команды. Если связь оборвётся, ТВ мог
+   * успеть её выполнить, и без записи «Вернуть как было» не узнает об этом пакете. Отказ прошивки — [forget].
+   */
+  fun intend(pkg: String) {
+    if (pkg in localLines()) return
     dir.mkdirs()
     journal.appendText("$pkg\n")
+  }
+
+  fun record(pkg: String) {
+    intend(pkg)
     // Имя пакета — только [\w.], в shell его можно подставлять как есть
     if (SAFE_PKG.matches(pkg)) adb.shell("mkdir -p $TV_DIR && echo $pkg >> $TV_JOURNAL")
   }
 
-  /** Всё, что отключал ЧистыйТВ: журнал на телефоне плюс журнал на телевизоре */
-  fun recorded(): List<String> {
-    val local = if (journal.exists()) journal.readText().removePrefix("﻿").lines() else emptyList()
-    val remote = adb.shell("cat $TV_JOURNAL 2>/dev/null").lines()
-    return (local + remote).map { it.trim() }.filter { SAFE_PKG.matches(it) }.distinct()
+  /** Пакет не отключился: в журнале на телефоне ему не место. На телевизор такие записи не попадают */
+  fun forget(pkg: String) = writeLocal(localLines() - pkg)
+
+  /** Отключение отменили и подтвердили, что пакеты включены: убрать их из обоих журналов */
+  fun forgetEverywhere(pkgs: Collection<String>) {
+    writeLocal(localLines() - pkgs.toSet())
+    val left = tvLines().filter { SAFE_PKG.matches(it) && it !in pkgs }
+    if (left.isEmpty()) adb.shell("rm -f $TV_JOURNAL")
+    else adb.shell("mkdir -p $TV_DIR && echo ${left.first()} > $TV_JOURNAL" + left.drop(1).joinToString("") { " && echo $it >> $TV_JOURNAL" })
   }
 
-  /** После отката журнал не удаляем, а откладываем в сторону — как скрипт */
-  fun archiveJournal() {
+  private fun localLines(): List<String> =
+    if (journal.exists()) journal.readText().removePrefix("\uFEFF").lines().map { it.trim() }.filter { it.isNotEmpty() } else emptyList()
+
+  private fun writeLocal(lines: List<String>) {
+    dir.mkdirs()
+    if (lines.isEmpty()) journal.delete() else journal.writeText(lines.distinct().joinToString("\n", postfix = "\n"))
+  }
+
+  private fun tvLines(): List<String> = adb.shell("cat $TV_JOURNAL 2>/dev/null").lines().map { it.trim() }
+
+  /** Всё, что отключал ЧистыйТВ: журнал на телефоне плюс журнал на телевизоре */
+  fun recorded(): List<String> = (localLines() + tvLines()).filter { SAFE_PKG.matches(it) }.distinct()
+
+  /**
+   * После отката журнал не удаляем, а откладываем в сторону — как скрипт. Что не включилось ([left]), остаётся
+   * в новом журнале: на телефоне — до обращения к ТВ, на телевизоре — одной командой, чтобы обрыв связи его не стёр.
+   */
+  fun archiveJournal(left: List<String> = emptyList()) {
     val s = stamp()
     if (journal.exists()) journal.renameTo(File(dir, "disabled-by-chistytv.txt.restored-$s"))
-    adb.shell("mv $TV_JOURNAL $TV_JOURNAL.restored-$s 2>/dev/null")
+    writeLocal(left)
+    adb.shell("mv $TV_JOURNAL $TV_JOURNAL.restored-$s 2>/dev/null" + left.filter { SAFE_PKG.matches(it) }.joinToString("") { "; echo $it >> $TV_JOURNAL" })
   }
 
   /** Настройка DNS до ЧистогоТВ: «Выключить» вернёт её. Хранится на ТВ — тот же файл читает скрипт. */

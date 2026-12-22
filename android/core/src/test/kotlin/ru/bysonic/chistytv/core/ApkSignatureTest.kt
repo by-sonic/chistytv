@@ -118,6 +118,68 @@ class ApkSignatureTest {
     assertTrue(ApkSignature.gboardProblem(junk, setOf(sha(google)), emptySet())!!.contains("это не APK"))
   }
 
+  /** Блок подписи с несколькими схемами; у каждой — один подписавший и его сертификаты по порядку */
+  private fun sigBlock(schemes: List<Pair<Int, List<ByteArray>>>): ByteArray {
+    val pairs = schemes.map { (id, list) ->
+      val certs = list.map { u32(it.size) + it }.reduce { a, b -> a + b }
+      val signed = u32(0) + u32(certs.size) + certs
+      val signer = u32(signed.size) + signed
+      val seq = u32(signer.size) + signer
+      val value = u32(seq.size) + seq
+      u64(4L + value.size) + u32(id) + value
+    }.reduce { a, b -> a + b }
+    val size = pairs.size + 24L
+    return u64(size) + pairs + u64(size) + "APK Sig Block 42".toByteArray()
+  }
+
+  private fun apkWith(vararg schemes: Pair<Int, List<ByteArray>>): File {
+    val block = sigBlock(schemes.toList())
+    val eocd = byteArrayOf(0x50, 0x4b, 5, 6) + ByteArray(12) + u32(block.size) + ByteArray(2)
+    return File.createTempFile("signed", ".apk").apply { writeBytes(block + eocd) }
+  }
+
+  private val v2 = 0x7109871a
+  private val v3 = 0xf05368c0.toInt()
+  private val publisher = "издатель".toByteArray()
+  private val stranger = "чужой".toByteArray()
+
+  private fun accepted(apk: File): Boolean = try {
+    ApkCache(Files.createTempDirectory("apk").toFile(), OneFileNet(apk.readBytes()), mapOf("happ" to sha(publisher))).get("happ", Output.None) { ApkSources.happ }
+    true
+  } catch (_: IOException) {
+    false
+  }
+
+  /** Сертификат издателя открытый, его можно вписать в чужой APK. Android 9+ верит схеме v3, а v2 не смотрит */
+  @Test
+  fun `сертификат издателя в v2 не прикрывает чужую подпись v3`() {
+    assertTrue("настоящий APK с v2 и v3 проходит", accepted(apkWith(v2 to listOf(publisher), v3 to listOf(publisher))))
+    assertFalse(accepted(apkWith(v2 to listOf(publisher), v3 to listOf(stranger))))
+    assertFalse(accepted(apkWith(v2 to listOf(stranger), v3 to listOf(publisher))))
+  }
+
+  /** Подписывает только первый сертификат подписавшего, остальные в списке Android не проверяет */
+  @Test
+  fun `сертификат издателя вторым в списке не считается подписью`() {
+    assertFalse(accepted(apkWith(v2 to listOf(stranger, publisher))))
+  }
+
+  /** Самоподписанный X.509 в META-INF: v1 важна, только если нет v2/v3 — иначе Android её не проверяет */
+  @Test
+  fun `Gboard — сертификат Google в META-INF не прикрывает чужую подпись v2`() {
+    val dir = Files.createTempDirectory("ks").toFile()
+    val store = File(dir, "k.p12")
+    val keytool = File(System.getProperty("java.home"), "bin/keytool").path
+    val made = ProcessBuilder(keytool, "-genkeypair", "-alias", "a", "-keyalg", "RSA", "-keysize", "2048", "-dname", "CN=Google", "-storetype", "PKCS12",
+      "-keystore", store.path, "-storepass", "test-only").redirectErrorStream(true).start().also { it.inputStream.readBytes() }.waitFor()
+    assertEquals(0, made)
+    val google = java.security.KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, "test-only".toCharArray()) } }.getCertificate("a").encoded
+    val files = mapOf("AndroidManifest.xml" to gboardManifest, "META-INF/CERT.RSA" to google)
+    assertEquals("только v1 — как у старых сборок Google", null, ApkSignature.gboardProblem(signedZip(null, files), setOf(sha(google)), emptySet()))
+    val forged = ApkSignature.gboardProblem(signedZip(stranger, files), setOf(sha(google)), emptySet())
+    assertTrue("подделка прошла проверку", forged != null && forged.contains("не подписан Google"))
+  }
+
   /** Настоящий Gboard для Android TV (APK с APKMirror) — CHISTYTV_IT_GBOARD */
   @Test
   fun `настоящий Gboard подписан Google`() {
