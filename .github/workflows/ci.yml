@@ -1,0 +1,39 @@
+name: Проверки
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  script:
+    name: Скрипт в Windows PowerShell 5.1
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Версия PowerShell
+        shell: powershell
+        run: $PSVersionTable.PSVersion.ToString()
+      - name: База пакетов
+        shell: powershell
+        run: .\test\check-db.ps1
+      - name: Тесты скрипта
+        shell: powershell
+        run: .\test\run-tests.ps1
+  app:
+    name: Приложение
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Тесты и сборка
+        working-directory: android
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --console=plain
