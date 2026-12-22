@@ -23,6 +23,7 @@ import ru.bysonic.chistytv.adb.Discovery
 import ru.bysonic.chistytv.adb.FoundTv
 import ru.bysonic.chistytv.adb.TvConnection
 import ru.bysonic.chistytv.core.ApkCache
+import ru.bysonic.chistytv.core.AppRelease
 import ru.bysonic.chistytv.core.Db
 import ru.bysonic.chistytv.core.HttpNet
 import ru.bysonic.chistytv.core.Line
@@ -32,6 +33,8 @@ import ru.bysonic.chistytv.core.Tone
 import ru.bysonic.chistytv.core.TvInfo
 import ru.bysonic.chistytv.core.TvReport
 import ru.bysonic.chistytv.core.TvSession
+import ru.bysonic.chistytv.update.AppUpdater
+import ru.bysonic.chistytv.update.UpdateReceiver
 import java.io.File
 import java.io.IOException
 
@@ -105,8 +108,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
+  // ─── Обновление самого приложения ───────────────────────────────────
+
+  sealed interface Update {
+    data object None : Update
+    data object Checking : Update
+    data object UpToDate : Update
+    data class Available(val release: AppRelease) : Update
+    data class Installing(val release: AppRelease) : Update
+    data class Failed(val text: String, val release: AppRelease?) : Update
+  }
+
+  private val updater = AppUpdater(app, net)
+  var update by mutableStateOf<Update>(Update.None)
+    private set
+
+  /** byHand — человек нажал сам: тогда говорим и «новее нет», и про отсутствие связи. При запуске об этом молчим */
+  fun checkUpdate(byHand: Boolean) {
+    if (update is Update.Checking || update is Update.Installing) return
+    if (byHand) update = Update.Checking
+    viewModelScope.launch {
+      val found = withContext(Dispatchers.IO) { runCatching { updater.find(BuildConfig.VERSION_NAME) } }
+      update = found.fold(
+        { r -> if (r != null) Update.Available(r) else if (byHand) Update.UpToDate else Update.None },
+        { if (byHand) Update.Failed("GitHub не отвечает. Проверьте интернет или включите VPN и попробуйте ещё раз.", null) else Update.None },
+      )
+    }
+  }
+
+  fun installUpdate(release: AppRelease) {
+    if (update is Update.Installing) return
+    update = Update.Installing(release)
+    UpdateReceiver.onFailed = { text -> main.post { update = Update.Failed(text, release) } }
+    viewModelScope.launch {
+      withContext(Dispatchers.IO) { runCatching { updater.install(release) } }.onFailure { e ->
+        Log.w(TAG, "обновление не удалось", e)
+        update = Update.Failed(e.message?.takeIf { e is IOException && !it.startsWith("http") } ?: "Не удалось скачать обновление. Проверьте интернет или включите VPN.", release)
+      }
+    }
+  }
+
   init {
     refreshDb()
+    checkUpdate(byHand = false)
   }
 
   // ─── Поиск телевизора ───────────────────────────────────────────────
@@ -520,6 +564,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
   val platformNames: List<String> get() = session?.platforms?.map { it.name }.orEmpty()
 
   override fun onCleared() {
+    UpdateReceiver.onFailed = null
     stopScan()
     connection?.close()
   }
