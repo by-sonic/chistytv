@@ -508,7 +508,7 @@ Check 'обрыв при записи журнала: невключённое �
 Clear-Work
 $tv = New-Tv $installed @{ disconnect_after = '^pm disable-user'; comes_back = $true }
 $out = RunWithInput "1`ny`ny`n0`n" @('-Action', 'menu')
-Check 'меню переживает обрыв и подключается снова' ($out -match 'Подключиться снова' -and $out -match 'Напоследок' -and $out -notmatch 'Cannot convert') $out
+Check 'меню переживает обрыв и подключается снова' ($out -match 'Связи с телевизором нет' -and ([regex]::Matches($out, 'Подключено: ')).Count -eq 2 -and ([regex]::Matches($out, 'Что делаем')).Count -eq 2 -and $out -match 'Напоследок') $out
 
 # 15е. «Вернуть как было» возвращает и DNS, но не трогает AdGuard, который человек настроил сам
 Clear-Work
