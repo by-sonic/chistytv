@@ -38,7 +38,6 @@
 - Gboard для Android TV — только Google Play; ЧистыйТВ ставит файл, который человек скачал сам с
   https://www.apkmirror.com/apk/google-inc/gboard-the-google-keyboard-android-tv/ , и проверяет пакет
   `com.google.android.inputmethod.latin` и подпись Google (SHA-256 `1975b2f1…fa00`, сверено с Gboard и GmsCore из образа Android TV 9)
-- Шрифт приложения Golos Text (OFL) — https://github.com/googlefonts/golos-text , [лицензия](../data/licenses/GolosText/OFL.txt)
 - Google platform-tools — https://developer.android.com/tools/releases/platform-tools
 - Онлайн-кинотеатры — карточки приложений в RuStore TV и Google Play
 
