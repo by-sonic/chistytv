@@ -12,7 +12,7 @@
 
 **[⬇️ Скачать APK](https://github.com/by-sonic/chistytv/releases/latest/download/ChistyTV.apk)** · Android 7.0 и новее · ~11 МБ
 
-<p align="center"><img src="docs/screens.png" alt="ЧистыйТВ для Android: старт, главный экран, чистка, клавиатура" width="900"/></p>
+<p align="center"><img src="docs/screens.png" alt="ЧистыйТВ для Android: старт, поиск телевизора, главный экран, чистка" width="900"/></p>
 
 ## Как пользоваться
 

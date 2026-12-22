@@ -49,6 +49,27 @@ class TvConnectionTest {
     assertTrue(c.connected)
   }
 
+  /** Отладка на ТВ выключена: порт закрыт. libadb прячет причину внутрь пустого IOException */
+  @Test
+  fun `телевизор не принимает подключение — подсказка, а не «IOException»`() {
+    val closed = java.net.ServerSocket(0).use { it.localPort }
+    val c = TvConnection(TestKeys.keys, "тест").also { closeables += it }
+    val e = assertThrows(IOException::class.java) { within(5) { c.connect("127.0.0.1", closed) } }
+    val text = explainConnect(e, "192.168.1.50", 5555, vpn = false)
+    assertTrue(text, text.contains("не принимает подключение") && text.contains("Отладка по сети"))
+    assertFalse(text, text.contains("Exception"))
+  }
+
+  @Test
+  fun `телевизора нет в сети и таймаут — свои подсказки`() {
+    fun wrapped(cause: Throwable) = IOException().apply { initCause(cause) }
+    assertTrue(explainConnect(wrapped(java.net.NoRouteToHostException("Host unreachable")), "h", 1, vpn = false).contains("в одной Wi-Fi сети"))
+    assertTrue(explainConnect(wrapped(java.net.ConnectException("failed to connect: EHOSTUNREACH (No route to host)")), "h", 1, vpn = true).contains("VPN на телефоне"))
+    assertTrue(explainConnect(wrapped(java.net.ConnectException("failed to connect to /h (port 1): connect failed: ETIMEDOUT (Connection timed out)")), "h", 1, vpn = false).contains("не ответил"))
+    val odd = explainConnect(IOException("что-то редкое"), "h", 1, vpn = false)
+    assertTrue(odd, odd.contains("что-то редкое"))
+  }
+
   /** cat несуществующего файла: OKAY и CLSE приходят сразу, поток закрыт раньше, чем его начали читать */
   @Test
   fun `команда без вывода не становится ошибкой, когда бы ни пришло закрытие`() {
