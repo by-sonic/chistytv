@@ -25,6 +25,9 @@ class FakeTv(
   val commands = mutableListOf<String>()
   val pushed = mutableListOf<String>()
   var home = ""
+  /** Медленный ТВ: новый главный экран открывается только к такой-то проверке */
+  var homeSlowChecks = 0
+  private var homeChecks = 0
   /** Клавиатура по умолчанию и службы клавиатур по пакетам */
   var ime = "ru.yandex.androidkeyboard.tv/com.android.inputmethod.latin.LatinIME"
   val imes = mutableMapOf(
@@ -34,6 +37,10 @@ class FakeTv(
   )
   /** Прошивка не даёт сменить клавиатуру через ime set */
   var refuseIme = false
+  /** Медленный ТВ: система видит новую клавиатуру только с такого-то запроса списка */
+  var lateIme: String? = null
+  var lateImeCalls = 0
+  private var imeListCalls = 0
   /** Какой пакет появится после pm install */
   var nextInstall = "com.installed.by.test"
   var dnsMode = "opportunistic"
@@ -71,6 +78,8 @@ class FakeTv(
   override fun shell(command: String): String {
     commands += command
     val c = command.trim()
+    // Утилита cmd появилась в Android 7
+    if (c.startsWith("cmd ") && (props["ro.build.version.sdk"]?.toIntOrNull() ?: 0) < 24) return "/system/bin/sh: cmd: not found"
     Regex("^getprop (\\S+)$").find(c)?.let { return props[it.groupValues[1]].orEmpty() }
     if (c == "getprop") return props.entries.joinToString("\n") { "[${it.key}]: [${it.value}]" }
     if (c == "pm list packages") return installed.joinToString("\n") { "package:$it" }
@@ -148,6 +157,7 @@ class FakeTv(
     if (c.startsWith("input keyevent")) return ""
     if (c == "dumpsys activity activities") {
       var top = "com.google.android.apps.tv.launcherx/.StockActivity"
+      if (homeChecks++ < homeSlowChecks) return "  topResumedActivity=ActivityRecord{1a2b u0 $top t12}"
       if (homeWorks && home.isNotEmpty()) top = home
       if (home.isNotEmpty() && "com.test.stock" in disabled) top = home
       return "  topResumedActivity=ActivityRecord{1a2b u0 $top t12}"
@@ -159,7 +169,10 @@ class FakeTv(
     }
     // Клавиатуры: у каждого установленного пакета-клавиатуры своя служба, как в «ime list -a -s»
     if (c == "settings get secure default_input_method") return ime
-    if (c == "ime list -a -s") return imes.filterKeys { it in installed }.values.joinToString("\n")
+    if (c == "ime list -a -s") {
+      val late = lateIme.takeIf { imeListCalls++ < lateImeCalls }
+      return imes.filterKeys { it in installed && it != late }.values.joinToString("\n")
+    }
     Regex("^ime enable '([^']+)'$").find(c)?.let { return "Input method ${it.groupValues[1]}: now enabled" }
     Regex("^ime set '([^']+)'$").find(c)?.let {
       val id = it.groupValues[1]
@@ -194,8 +207,18 @@ class FakeTv(
       val caps = if (offline || (dnsBroken && !staleValidated)) "INTERNET&NOT_RESTRICTED" else "INTERNET&NOT_RESTRICTED&VALIDATED"
       return "Active default network: 100\n  NetworkAgentInfo{network{100}  nc{[ Transports: WIFI Capabilities: $caps Unwanted: ]} }"
     }
-    Regex("^mkdir -p \\S+ && echo '([^']*)' > (\\S+)$").find(c)?.let {
-      files[it.groupValues[2]] = it.groupValues[1] + "\n"
+    // Файлы ЧистогоТВ на телевизоре: цепочки mkdir / echo > / echo >> / mv — как их выполнит sh
+    if (c.startsWith("mkdir -p ") || c.startsWith("mv ")) {
+      for (step in c.split(Regex(" && |; "))) {
+        Regex("^echo '?([^' ]+(?: [^' ]+)*)'? (>>?) (\\S+)$").find(step)?.let {
+          val (text, mode, file) = it.destructured
+          files[file] = (if (mode == ">>") files[file].orEmpty() else "") + "$text\n"
+        }
+        Regex("^mv (\\S+) (\\S+) 2>/dev/null$").find(step)?.let {
+          val (from, to) = it.destructured
+          files.remove(from)?.let { v -> files[to] = v }
+        }
+      }
       return ""
     }
     Regex("^rm -f (\\S+)$").find(c)?.let {
@@ -203,17 +226,7 @@ class FakeTv(
       return ""
     }
     if (c.startsWith("rm ")) return ""
-    Regex("^mkdir -p (\\S+) && echo (\\S+) >> (\\S+)$").find(c)?.let {
-      val (_, pkg, file) = it.destructured
-      files[file] = files[file].orEmpty() + "$pkg\n"
-      return ""
-    }
     Regex("^cat (\\S+) 2>/dev/null$").find(c)?.let { return files[it.groupValues[1]].orEmpty().trim() }
-    Regex("^mv (\\S+) (\\S+) 2>/dev/null$").find(c)?.let {
-      val (from, to) = it.destructured
-      files.remove(from)?.let { v -> files[to] = v }
-      return ""
-    }
     return "unknown shell command: $c"
   }
 }

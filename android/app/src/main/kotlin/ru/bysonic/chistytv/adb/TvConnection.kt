@@ -1,25 +1,34 @@
 package ru.bysonic.chistytv.adb
 
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbConnection
 import io.github.muntashirakon.adb.AdbStream
 import ru.bysonic.chistytv.BuildConfig
 import ru.bysonic.chistytv.core.Adb
-import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.PrivateKey
 import java.security.cert.Certificate
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Соединение телефона с телевизором по ADB. Обычная «Отладка по сети» (порт 5555) — как `adb connect`;
  * беспроводная отладка Android 11+ — пара по шестизначному коду и TLS, как `adb pair`.
  */
-class TvConnection(private val keys: AdbKeys, private val deviceName: String) : Adb, Closeable {
+class TvConnection(
+  private val keys: AdbKeys,
+  private val deviceName: String,
+  private val probeEveryMs: Long = 20_000,
+  private val probeTimeoutMs: Long = 15_000,
+) : Adb, Closeable {
   private val manager = object : AbsAdbConnectionManager() {
     // Явно this@TvConnection: просто deviceName внутри наследника — это его же getDeviceName(), бесконечная рекурсия
     override fun getPrivateKey(): PrivateKey = this@TvConnection.keys.privateKey
@@ -33,6 +42,12 @@ class TvConnection(private val keys: AdbKeys, private val deviceName: String) : 
   var address: String? = null
     private set
 
+  /**
+   * Само соединение. Потоки открываем через него, а не через manager: тот на всё время ожидания держит общую
+   * блокировку, и заметить пропавший телевизор, пока команда ждёт ответа, было бы некому.
+   */
+  @Volatile private var link: AdbConnection? = null
+
   val connected: Boolean get() = manager.isConnected
 
   /**
@@ -44,6 +59,7 @@ class TvConnection(private val keys: AdbKeys, private val deviceName: String) : 
     // Для обычного порта — самый совместимый вариант протокола; для TLS-порта Android 11+ — современный
     manager.api = if (tls) 30 else 1
     val ok = manager.connect(host, port)
+    link = if (ok) manager.adbConnection else null
     if (ok) address = "$host:$port"
     return ok
   }
@@ -51,15 +67,14 @@ class TvConnection(private val keys: AdbKeys, private val deviceName: String) : 
   /** Пара по коду из «Беспроводной отладки» (Android 11+) */
   fun pair(host: String, port: Int, code: String): Boolean = manager.pair(host, port, code)
 
-  override fun shell(command: String): String {
+  override fun shell(command: String): String = watched {
     // Команды пишем в журнал только в отладочной сборке: в них бывает ссылка подписки
     if (BuildConfig.DEBUG) android.util.Log.d("ChistyTV", "shell> $command")
-    val stream = open("shell:$command")
-    return stream.use { s -> readAll(s.openInputStream()).toString(Charsets.UTF_8).replace("\r\n", "\n").trim() }
+    open("shell:$command").use { s -> s.openInputStream().readBytes().toString(Charsets.UTF_8).replace("\r\n", "\n").trim() }
   }
 
   /** Передача файла по протоколу sync — как `adb push` */
-  override fun push(source: File, remotePath: String) {
+  override fun push(source: File, remotePath: String) = watched {
     open("sync:").use { s: AdbStream ->
       val out = s.openOutputStream()
       val input = s.openInputStream()
@@ -89,6 +104,7 @@ class TvConnection(private val keys: AdbKeys, private val deviceName: String) : 
 
   override fun close() {
     runCatching { manager.disconnect() }
+    link = null
     address = null
   }
 
@@ -97,30 +113,48 @@ class TvConnection(private val keys: AdbKeys, private val deviceName: String) : 
    * бросает IllegalStateException «connect() must be called first». Для приложения это потеря связи.
    */
   private fun open(destination: String): AdbStream = try {
-    manager.openStream(destination)
+    (link ?: throw IOException("связь с телевизором потеряна")).open(destination)
   } catch (e: IllegalStateException) {
     throw IOException("связь с телевизором потеряна", e)
+  } catch (e: SocketTimeoutException) {
+    // На открытие потока отвечает сама отладка, а не команда: молчит — телевизора на связи нет
+    runCatching { link?.close() }
+    throw IOException("связь с телевизором потеряна", e)
+  }
+
+  /**
+   * Телевизор может пропасть молча: уснул, выдернули из розетки, сменился Wi-Fi. TCP об этом не сообщает, и ответа
+   * можно ждать вечно. А долгую команду (pm install на слабом ТВ молчит минутами) обрывать нельзя. Поэтому, пока
+   * команда идёт, раз в [probeEveryMs] открываем пустой поток: отладка отвечает на него сразу, даже если занята.
+   * Не ответила — закрываем соединение, и ожидание заканчивается ошибкой.
+   */
+  private inline fun <T> watched(block: () -> T): T {
+    val done = CountDownLatch(1)
+    thread(isDaemon = true, name = "chistytv-adb-watch") {
+      while (!done.await(probeEveryMs, TimeUnit.MILLISECONDS)) {
+        if (answers()) continue
+        if (done.count > 0) runCatching { link?.close() }
+        break
+      }
+    }
+    return try {
+      block()
+    } finally {
+      done.countDown()
+    }
+  }
+
+  private fun answers(): Boolean = try {
+    link?.open("shell::", probeTimeoutMs)?.close()
+    true
+  } catch (_: ConnectException) {
+    true // отказ — тоже ответ
+  } catch (_: Exception) {
+    false
   }
 
   private fun header(id: String, n: Int): ByteArray =
     ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).put(id.toByteArray(Charsets.US_ASCII)).putInt(n).array()
-
-  private fun readAll(input: InputStream): ByteArray {
-    val buf = ByteArrayOutputStream()
-    val chunk = ByteArray(16 * 1024)
-    while (true) {
-      val n = try {
-        input.read(chunk)
-      } catch (e: IOException) {
-        // libadb сообщает о закрытии потока телевизором исключением «Stream closed.» — это нормальный конец вывода,
-        // в том числе у команд без вывода (settings put, input keyevent)
-        if (e.message?.contains("closed", ignoreCase = true) == true) -1 else throw e
-      }
-      if (n < 0) break
-      buf.write(chunk, 0, n)
-    }
-    return buf.toByteArray()
-  }
 
   private fun readExactly(input: InputStream, n: Int): ByteArray {
     val out = ByteArray(n)

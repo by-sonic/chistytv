@@ -12,6 +12,10 @@ import java.util.zip.ZipFile
 /**
  * Кем подписан APK. Сверяем сертификат с закреплённым, сам расчёт подписи проверяет Android при установке:
  * подделка с чужим сертификатом не пройдёт здесь, а с подставленным нашим — на телевизоре.
+ *
+ * Android смотрит только самую новую схему, какую понимает (v3.1, v3, v2, иначе v1), и только первый сертификат
+ * подписавшего. Поэтому нужный сертификат должен стоять первым в каждой схеме, что есть в файле: иначе открытый
+ * сертификат издателя можно вписать туда, куда Android не посмотрит, а подписать APK своим ключом.
  */
 object ApkSignature {
   /** SHA-256 сертификатов издателей — те же, что в src/main.ps1 */
@@ -51,8 +55,11 @@ object ApkSignature {
         return "${file.name}: это не Gboard. Нужен «Gboard - the Google Keyboard (Android TV)»."
       }
     }
-    val certs = certs(file) + v1Certs(file)
-    if (certs.none { digest("SHA-256", it) in google || digest("SHA-1", it) in googleSha1 }) {
+    fun byGoogle(cert: ByteArray) = digest("SHA-256", cert) in google || digest("SHA-1", cert) in googleSha1
+    val schemes = schemes(file)
+    // v1 Android проверяет, только когда новых схем нет. Подписавший там — любой из сертификатов, поэтому нужны все
+    val signed = if (schemes.isNotEmpty()) schemes.all { certs -> certs.any(::byGoogle) } else v1Certs(file).let { it.isNotEmpty() && it.all(::byGoogle) }
+    if (!signed) {
       return "${file.name}: файл не подписан Google — не ставлю. Скачайте Gboard заново с APKMirror."
     }
     return null
@@ -84,12 +91,14 @@ object ApkSignature {
 
   private const val V2 = 0x7109871a
   private const val V3 = 0xf05368c0.toInt()
+  private const val V31 = 0x1b93ad61
 
-  /** Сертификаты из блока подписи APK (схемы v2 и v3); не разобрали — пусто */
-  fun certHashes(file: File): Set<String> = certs(file).map { digest("SHA-256", it) }.toSet()
+  /** Кем APK подписан по всем схемам сразу (v2, v3, v3.1): SHA-256 сертификатов; не разобрали или схемы расходятся — пусто */
+  fun certHashes(file: File): Set<String> = schemes(file).map { certs -> certs.map { digest("SHA-256", it) }.toSet() }
+    .reduceOrNull { a, b -> a intersect b }.orEmpty()
 
-  /** Сертификаты (DER) из блока подписи v2/v3 */
-  fun certs(file: File): List<ByteArray> = try {
+  /** По каждой схеме из блока подписи — сертификаты подписавших (DER, у каждого первый) */
+  private fun schemes(file: File): List<List<ByteArray>> = try {
     RandomAccessFile(file, "r").use { read(it) }
   } catch (e: RuntimeException) {
     emptyList()
@@ -105,7 +114,7 @@ object ApkSignature {
   }
 
   // Читаем только хвост файла и сам блок подписи: Happ весит 67 МБ
-  private fun read(f: RandomAccessFile): List<ByteArray> {
+  private fun read(f: RandomAccessFile): List<List<ByteArray>> {
     val tailSize = minOf(f.length(), 65557L).toInt()
     val tail = bytes(f, f.length() - tailSize, tailSize)
     val eocd = (tailSize - 22 downTo 0).firstOrNull { tail.getInt(it) == 0x06054b50 } ?: return emptyList()
@@ -114,32 +123,30 @@ object ApkSignature {
     if (String(footer.array(), 8, 16, Charsets.US_ASCII) != "APK Sig Block 42") return emptyList()
     val blockSize = footer.getLong(0).toInt()
     val b = bytes(f, cd - blockSize - 8, blockSize + 8)
-    val out = mutableListOf<ByteArray>()
+    val out = mutableListOf<List<ByteArray>>()
     var pos = 8
     while (pos < blockSize + 8 - 24) {
       val len = b.getLong(pos).toInt()
       val id = b.getInt(pos + 8)
-      if (id == V2 || id == V3) signers(b, pos + 12, out)
+      if (id == V2 || id == V3 || id == V31) out += signers(b, pos + 12)
       pos += 8 + len
     }
     return out
   }
 
-  private fun signers(b: ByteBuffer, value: Int, out: MutableList<ByteArray>) {
+  private fun signers(b: ByteBuffer, value: Int): List<ByteArray> {
+    val out = mutableListOf<ByteArray>()
     val seqEnd = value + 4 + u32(b, value)
     var s = value + 4
     while (s < seqEnd) {
       val signed = s + 8
       val certs = signed + 4 + u32(b, signed)
       val certsEnd = certs + 4 + u32(b, certs)
-      var c = certs + 4
-      while (c < certsEnd) {
-        val n = u32(b, c)
-        out += b.array().copyOfRange(c + 4, c + 4 + n)
-        c += 4 + n
-      }
+      val first = certs + 4
+      if (first < certsEnd) out += b.array().copyOfRange(first + 4, first + 4 + u32(b, first))
       s += 4 + u32(b, s)
     }
+    return out
   }
 
   private fun u32(b: ByteBuffer, at: Int): Int = b.getInt(at)

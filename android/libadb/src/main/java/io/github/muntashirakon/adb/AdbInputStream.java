@@ -28,7 +28,8 @@ public class AdbInputStream extends InputStream {
 
     @Override
     public int read(byte[] b, int off, int len) throws IOException {
-        if (mAdbStream.isClosed()) return -1;
+        // ChistyTV fix: a closed stream may still have unread data, so let AdbStream decide when it is over.
+        // Originally the rest of a payload larger than the caller's buffer was dropped here.
         return mAdbStream.read(b, off, len);
     }
 

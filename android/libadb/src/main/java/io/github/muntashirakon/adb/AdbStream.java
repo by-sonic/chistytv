@@ -56,6 +56,12 @@ public class AdbStream implements Closeable {
     private volatile boolean mPendingClose;
 
     /**
+     * ChistyTV: the peer has finished the stream itself (CLSE). If the stream is closed without it,
+     * the connection was lost and whatever has been read so far is incomplete.
+     */
+    private volatile boolean mClosedByPeer;
+
+    /**
      * Creates a new AdbStream object on the specified AdbConnection
      * with the given local ID.
      *
@@ -131,6 +137,7 @@ public class AdbStream implements Closeable {
      */
     void notifyClose(boolean closedByPeer) {
         // We don't call close() because it sends another CLSE
+        if (closedByPeer) mClosedByPeer = true;
         if (closedByPeer && !mReadQueue.isEmpty()) {
             // The remote peer closed the stream, but we haven't finished reading the remaining data
             mPendingClose = true;
@@ -181,14 +188,14 @@ public class AdbStream implements Closeable {
                 }
             }
 
-            if (mIsClosed) {
+            // ChistyTV fix: end of stream only if the peer has closed it. Originally a lost connection looked
+            // the same as a finished command, and the caller took a truncated output for a complete one.
+            if (!mClosedByPeer) {
                 throw new IOException("Stream closed.");
             }
 
-            if (mPendingClose && mReadQueue.isEmpty()) {
-                // The peer closed the stream, and we've finished reading the stream data, so this stream is finished
-                mIsClosed = true;
-            }
+            // The peer closed the stream, and we've finished reading the stream data, so this stream is finished
+            mIsClosed = true;
         }
 
         return -1;
@@ -225,7 +232,8 @@ public class AdbStream implements Closeable {
         while (length != 0) {
             synchronized (this) {
                 // Make sure we're ready for a WRTE
-                while (!mIsClosed && !mWriteReady.compareAndSet(true, false)) {
+                // ChistyTV fix: a peer that has closed the stream will not send READY any more
+                while (!mIsClosed && !mClosedByPeer && !mWriteReady.compareAndSet(true, false)) {
                     try {
                         wait();
                     } catch (InterruptedException e) {
@@ -234,7 +242,7 @@ public class AdbStream implements Closeable {
                     }
                 }
 
-                if (mIsClosed) {
+                if (mIsClosed || mClosedByPeer) {
                     throw new IOException("Stream closed");
                 }
             }
@@ -288,14 +296,19 @@ public class AdbStream implements Closeable {
      */
     public int available() throws IOException {
         synchronized (this) {
-            if (mIsClosed) {
-                throw new IOException("Stream closed.");
-            }
             if (mReadBuffer.hasRemaining()) {
                 return mReadBuffer.remaining();
             }
             byte[] data = mReadQueue.peek();
-            return data == null ? 0 : data.length;
+            if (data != null) {
+                return data.length;
+            }
+            // ChistyTV fix: a stream finished by the peer is simply at its end. Callers ask for available()
+            // before reading, and a command without output used to fail here if CLSE had already arrived.
+            if (mIsClosed && !mClosedByPeer) {
+                throw new IOException("Stream closed.");
+            }
+            return 0;
         }
     }
 }

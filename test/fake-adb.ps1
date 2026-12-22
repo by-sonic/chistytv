@@ -11,6 +11,7 @@ if ($argv[0] -eq '-s') { $argv = $argv[2..($argv.Count - 1)] }
 switch ($argv[0]) {
   'start-server' { return }
   'connect' {
+    if ($state.lost -and $state.comes_back) { $state | Add-Member -Force lost $false; Save }
     if ($state.auth_pending) { "failed to authenticate to $($argv[1])"; return }
     "connected to $($argv[1])"; return
   }
@@ -24,6 +25,17 @@ switch ($argv[0]) {
   'shell' {
     $cmd = ($argv[1..($argv.Count - 1)]) -join ' '
     if ($state.disconnect_on -and $cmd -eq $state.disconnect_on) { 'adb.exe: device offline'; return }
+    # Связь пропала: команду ТВ выполнил, но ответ не дошёл, и дальше он не отвечает
+    if ($state.lost) { "adb.exe: device '10.0.0.5:5555' not found"; return }
+    if ($state.disconnect_after -and $cmd -match $state.disconnect_after) {
+      if ($cmd -match '^pm disable-user --user 0 (\S+)$') { $state.disabled = @($state.disabled) + $Matches[1] | Select-Object -Unique }
+      if ($cmd -match '^mv \S+disabled-by-chistytv\.txt') { $state.tv_journal = '' }
+      $state | Add-Member -Force lost $true
+      $state | Add-Member -Force disconnect_after ''
+      Save; return
+    }
+    # Утилита cmd появилась в Android 7
+    if ($cmd -match '^cmd ' -and [int]$state.props.'ro.build.version.sdk' -lt 24) { '/system/bin/sh: cmd: not found'; return }
     if ($cmd -match '^getprop (\S+)$') { $state.props.($Matches[1]); return }
     if ($cmd -eq 'getprop') { $state.props.PSObject.Properties | ForEach-Object { "[$($_.Name)]: [$($_.Value)]" }; return }
     if ($cmd -eq 'pm list packages') { $state.installed | ForEach-Object { "package:$_" }; return }
@@ -103,6 +115,7 @@ switch ($argv[0]) {
     if ($cmd -match '^input keyevent') { return }
     if ($cmd -eq 'dumpsys activity activities') {
       $top = 'com.google.android.apps.tv.launcherx/.StockActivity'
+      if ([int]$state.home_slow -gt 0) { $state | Add-Member -Force home_slow ([int]$state.home_slow - 1); Save; "  topResumedActivity=ActivityRecord{1a2b u0 $top t12}"; return }
       if ($state.home_works -and $state.home) { $top = $state.home }
       if ($state.home -and @($state.disabled) -contains 'com.test.stock') { $top = $state.home }
       "  topResumedActivity=ActivityRecord{1a2b u0 $top t12}"
@@ -118,7 +131,10 @@ switch ($argv[0]) {
     }
     $haveImes = @($imes.Keys | Where-Object { @($state.installed) -contains $_ } | ForEach-Object { $imes[$_] })
     if ($cmd -eq 'settings get secure default_input_method') { if ($state.ime) { $state.ime } else { $imes['ru.yandex.androidkeyboard.tv'] }; return }
-    if ($cmd -eq 'ime list -a -s') { $haveImes; return }
+    if ($cmd -eq 'ime list -a -s') {
+      if ([int]$state.ime_late -gt 0) { $state | Add-Member -Force ime_late ([int]$state.ime_late - 1); Save; $haveImes | Where-Object { $_ -notmatch 'rukeyboard' }; return }
+      $haveImes; return
+    }
     if ($cmd -match "^ime enable '([^']+)'$") { "Input method $($Matches[1]): now enabled"; return }
     if ($cmd -match "^ime set '([^']+)'$") {
       if ($state.refuse_ime -or $haveImes -notcontains $Matches[1]) { "Unknown input method $($Matches[1]) cannot be selected for user #0"; return }
@@ -157,11 +173,12 @@ switch ($argv[0]) {
     if ($cmd -match '^cat \S+dns-before\.txt 2>/dev/null$') { "$($state.dns_before)"; return }
     if ($cmd -match '^rm -f \S+dns-before\.txt$') { $state | Add-Member -Force dns_before ''; Save; return }
     if ($cmd -match '^settings delete global private_dns_mode') { $state.dns_mode = 'null'; Save; return }
+    if ($cmd -match '^rm -f \S+disabled-by-chistytv\.txt') { $state.tv_journal = -join @([regex]::Matches($cmd, '; echo (\S+) >>') | ForEach-Object { "$($_.Groups[1].Value)`n" }); Save; return }
     if ($cmd -match '^rm ') { return }
     # Журнал ЧистогоТВ на самом телевизоре
     if ($cmd -match '^mkdir -p \S+ && echo (\S+) >> \S+$') { $state.tv_journal = "$($state.tv_journal)$($Matches[1])`n"; Save; return }
     if ($cmd -match '^cat \S+disabled-by-chistytv\.txt 2>/dev/null$') { "$($state.tv_journal)".Trim(); return }
-    if ($cmd -match '^mv \S+disabled-by-chistytv\.txt \S+ 2>/dev/null$') { $state.tv_journal = ''; Save; return }
+    if ($cmd -match '^mv \S+disabled-by-chistytv\.txt \S+ 2>/dev/null') { $state.tv_journal = -join @([regex]::Matches($cmd, '; echo (\S+) >>') | ForEach-Object { "$($_.Groups[1].Value)`n" }); Save; return }
     "unknown shell command: $cmd"; return
   }
   default { "fake adb: unknown $($argv -join ' ')" }

@@ -17,6 +17,7 @@ import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 import java.net.ConnectException;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.security.PrivateKey;
 import java.security.cert.Certificate;
 import java.security.interfaces.RSAPublicKey;
@@ -353,10 +354,12 @@ public class AdbConnection implements Closeable {
 
             // This thread takes care of cleaning up pending streams
             synchronized (AdbConnection.this) {
-                cleanupStreams();
-                AdbConnection.this.notifyAll();
+                // ChistyTV fix: drop the flags first. Closing the streams wakes up their readers, and they
+                // must not see a connection that is still reported as established.
                 mConnectionEstablished = false;
                 mConnectAttempted = false;
+                cleanupStreams();
+                AdbConnection.this.notifyAll();
             }
         });
     }
@@ -499,7 +502,22 @@ public class AdbConnection implements Closeable {
     @NonNull
     public AdbStream open(@NonNull String destination)
             throws IOException, InterruptedException, AdbPairingRequiredException {
-        int localId = ++mLastLocalId;
+        return open(destination, OPEN_TIMEOUT_MILLIS);
+    }
+
+    /**
+     * ChistyTV: same as {@link #open(String)} with an explicit time to wait for the device to answer.
+     *
+     * @throws SocketTimeoutException If the device has not answered in time
+     */
+    @NonNull
+    public AdbStream open(@NonNull String destination, long timeoutMillis)
+            throws IOException, InterruptedException, AdbPairingRequiredException {
+        int localId;
+        // ChistyTV fix: streams may be opened from several threads, their ids must differ
+        synchronized (this) {
+            localId = ++mLastLocalId;
+        }
 
         if (!mConnectAttempted) {
             throw new IllegalStateException("connect() must be called first");
@@ -517,12 +535,13 @@ public class AdbConnection implements Closeable {
         // (almost always on a fast network).
         synchronized (stream) {
             sendPacket(AdbProtocol.generateOpen(localId, Objects.requireNonNull(destination)));
-            long deadline = System.currentTimeMillis() + OPEN_TIMEOUT_MILLIS;
+            long deadline = System.currentTimeMillis() + timeoutMillis;
             while (!stream.isOpenAcknowledged() && !stream.isClosed()) {
                 long left = deadline - System.currentTimeMillis();
                 if (left <= 0) {
                     mOpenedStreams.remove(localId);
-                    throw new IOException("Timed out waiting for the device to open " + destination);
+                    // The destination is a shell command and may hold a secret, so it stays out of the message
+                    throw new SocketTimeoutException("Timed out waiting for the device to open a stream");
                 }
                 stream.wait(left);
             }

@@ -37,7 +37,11 @@ import java.io.IOException
 
 private const val TAG = "ChistyTV"
 
-enum class Screen { Start, Search, Pair, Connecting, Home, Clean, YouTube, Launcher, Keyboard, Dns, Restore, Report }
+/** step — как назвать экран в отчёте: на каком шаге случилась ошибка */
+enum class Screen(val step: String = "") {
+  Start, Search, Pair, Connecting, Home, Clean("чистка"), YouTube("YouTube и Happ"), Launcher("главный экран"),
+  Keyboard("клавиатура"), Dns("DNS"), Restore("вернуть как было"), Report("отчёт")
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
   private val ctx: Context get() = getApplication()
@@ -352,11 +356,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private set
   var journal by mutableStateOf<List<String>>(emptyList())
     private set
+  /** Журнал прочитан. Нет — не говорим «ничего не отключал»: мы этого не знаем */
+  var restorableKnown by mutableStateOf(false)
+    private set
   /** «Домой» открывает лаунчер ЧистогоТВ — откат вернёт штатный, даже если журнал пуст */
   var ourHome by mutableStateOf(false)
     private set
   /** Клавиатуру поменял ЧистыйТВ — откат вернёт прежнюю */
   var ourKeyboard by mutableStateOf(false)
+    private set
+  /** AdGuard DNS включил ЧистыйТВ — откат вернёт прежнюю настройку */
+  var ourDns by mutableStateOf(false)
     private set
   /** Клавиатура по умолчанию сейчас и результат смены */
   var keyboardNow by mutableStateOf("")
@@ -381,6 +391,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     if (busy) return
     busy = true
     if (clearLog) log.clear()
+    val step = screen.step
     viewModelScope.launch {
       withContext(Dispatchers.IO) {
         s.out = Output { line ->
@@ -392,7 +403,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Throwable) {
           val lost = e is IOException && !(connection?.connected ?: false)
           val text = if (lost) "Связь с телевизором потеряна" else "Ошибка: ${e.message ?: e.javaClass.simpleName}"
-          problems += text
+          problems += if (step.isEmpty()) text else "$text (шаг: $step)"
           main.post {
             log += Line(Tone.FAIL, text)
             if (lost) lostConnection = true
@@ -430,14 +441,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
   fun openRestore() {
     go(Screen.Restore)
-    op { journal = store.recorded() + removedHome(); ourHome = ourLauncherIsHome(); ourKeyboard = ourKeyboardIsDefault() }
+    restorableKnown = false
+    op { readRestorable() }
   }
 
   fun runRestore() = op {
     restoreResult = restore()
-    journal = store.recorded() + removedHome()
+    readRestorable()
+  }
+
+  /** Что сейчас можно вернуть */
+  private fun TvSession.readRestorable() {
+    journal = (store.recorded() + removedHome()).distinct()
     ourHome = ourLauncherIsHome()
     ourKeyboard = ourKeyboardIsDefault()
+    ourDns = ourDnsIsOn()
+    restorableKnown = true
   }
 
   fun openKeyboard() {

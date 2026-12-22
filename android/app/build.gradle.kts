@@ -58,6 +58,11 @@ android {
     getByName("main").assets.directories.add(rootDir.parentFile.resolve("data").path)
   }
 
+  // Тесты соединения идут на JVM: android.util.Log и подобное там — заглушки
+  testOptions {
+    unitTests.isReturnDefaultValues = true
+  }
+
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
